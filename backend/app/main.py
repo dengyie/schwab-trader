@@ -317,9 +317,10 @@ async def lifespan(app: FastAPI):
     except (asyncio.CancelledError, asyncio.TimeoutError):
         pass
     await feed.stop()
-    # Flush the virtual book's debounced dirty state before the process ends:
-    # the 1s coalescing sweeper is a daemon thread, so without this explicit
-    # flush the last second of book changes would never reach the snapshot.
+    # Flush the virtual book's dirty state before the process ends: steady-state
+    # persistence happens at operation boundaries (submit/cancel immediate,
+    # on_quote coalesced per batch), and shutdown_flush() makes one final
+    # backoff-bypassing attempt so the snapshot never misses tail changes.
     virtual_engine.shutdown_flush()
 
 

@@ -409,9 +409,8 @@ class VirtualMatchingEngine(BaseBroker):
                 if trade:
                     generated_trades.append(trade)
 
-            # Quotes arrive continuously; the write is debounced — at most one
-            # full snapshot per FLUSH_DEBOUNCE_SEC, with the sweeper covering
-            # the trailing edge and explicit submit/cancel flushing directly.
+            # Quotes arrive continuously; at most one snapshot per batch —
+            # coalesced here at the end of the match loop.
             self._flush()
 
             return generated_trades
