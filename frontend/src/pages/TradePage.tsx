@@ -142,7 +142,6 @@ export function TradePage() {
                 <OrderEntry 
                   priceFromOrderBook={selectedPrice?.value} 
                   sideFromOrderBook={selectedSide} 
-                  key={selectedPrice?.timestamp}
                 />
               </ErrorBoundary>
             </div>

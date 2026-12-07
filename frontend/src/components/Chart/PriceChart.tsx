@@ -970,7 +970,7 @@ export function PriceChart() {
         volumeSeriesRef.current = null;
       }
     };
-  }, [activeIndicators, chartReady, klines.length]);
+  }, [activeIndicators, chartReady]);
 
   // 更新成交量数据
   useEffect(() => {
@@ -1085,8 +1085,8 @@ export function PriceChart() {
       });
       priceLinesRef.current = [];
 
-      // 添加触发器价格线
-      triggers.filter(t => t.enabled && t.symbol === selectedSymbol).forEach(trigger => {
+      // 添加触发器价格线（仅展示处于活跃/阻塞态的触发器）
+      triggers.filter(t => t.enabled && (t.status === 'armed' || t.status === 'blocked') && t.symbol === selectedSymbol).forEach(trigger => {
         const triggerPrice = trigger.triggerPrice || trigger.condition.threshold;
         const side = trigger.action.side;
         const type = trigger.action.type;
@@ -1228,6 +1228,69 @@ export function PriceChart() {
       }
     );
 
+    const applyRealtimeBar = (
+      barObj: { time: number; open?: number; high?: number; low?: number; close: number; volume?: number },
+    ) => {
+      if (!mainSeriesRef.current || !(barObj.close > 0)) return;
+      const barSec = Math.floor(barObj.time);
+      const klinesList = klinesRef.current;
+      if (klinesList.length === 0) return;
+
+      const lastIndex = klinesList.length - 1;
+      const lastKline = klinesList[lastIndex];
+      const o = barObj.open && barObj.open > 0 ? barObj.open : barObj.close;
+      const h = barObj.high && barObj.high > 0 ? barObj.high : barObj.close;
+      const l = barObj.low && barObj.low > 0 ? barObj.low : barObj.close;
+      const v = barObj.volume || 0;
+
+      if (lastKline && (Math.floor(barSec / intervalSec) * intervalSec === lastKline.time || (barSec >= lastKline.time && barSec < lastKline.time + intervalSec))) {
+        lastKline.high = Math.max(lastKline.high, h);
+        lastKline.low = Math.min(lastKline.low, l);
+        lastKline.close = barObj.close;
+        lastKline.volume = v;
+        if (chartType === 'line') {
+          mainSeriesRef.current.update({ time: lastKline.time, value: barObj.close });
+        } else {
+          mainSeriesRef.current.update({
+            time: lastKline.time,
+            open: lastKline.open,
+            high: lastKline.high,
+            low: lastKline.low,
+            close: lastKline.close,
+          });
+        }
+        if (volumeSeriesRef.current && activeIndicators.has('VOL')) {
+          volumeSeriesRef.current.update({
+            time: lastKline.time,
+            value: lastKline.volume,
+            color: lastKline.close >= lastKline.open ? CHART_COLORS.volumeUp : CHART_COLORS.volumeDown,
+          });
+        }
+      } else if (lastKline && intervalSec < 86400 && barSec >= lastKline.time + intervalSec) {
+        const offsetBuckets = Math.floor((barSec - lastKline.time) / intervalSec);
+        const newBarTime = (lastKline.time + offsetBuckets * intervalSec) as UTCTimestamp;
+        const newKline: KlineData = { time: newBarTime, open: o, high: h, low: l, close: barObj.close, volume: v };
+        klinesList.push(newKline);
+        if (chartType === 'line') {
+          mainSeriesRef.current.update({ time: newKline.time, value: barObj.close });
+        } else {
+          mainSeriesRef.current.update(newKline);
+        }
+        if (volumeSeriesRef.current && activeIndicators.has('VOL')) {
+          volumeSeriesRef.current.update({
+            time: newKline.time,
+            value: newKline.volume,
+            color: newKline.close >= newKline.open ? CHART_COLORS.volumeUp : CHART_COLORS.volumeDown,
+          });
+        }
+      }
+      const now = performance.now();
+      if (now - lastLivePriceTs >= 250) {
+        lastLivePriceTs = now;
+        setLivePrice(barObj.close);
+      }
+    };
+
     // 2. 订阅后端推送的实时 Bar (BAR_UPDATE)
     const unsubBar = useMarketStore.subscribe(
       (state) => state.latestBar,
@@ -1236,7 +1299,14 @@ export function PriceChart() {
         const barTime = (typeof bar.time === 'number' ? bar.time : Math.floor(new Date(bar.time).getTime() / 1000)) as UTCTimestamp;
         const barClose = parseFloat(bar.close as any);
         if (barClose > 0) {
-          applyRealtimeTick(barClose, barTime * 1000, parseFloat((bar.volume as any) || 0), 'set');
+          applyRealtimeBar({
+            time: barTime,
+            open: parseFloat(bar.open as any) || barClose,
+            high: parseFloat(bar.high as any) || barClose,
+            low: parseFloat(bar.low as any) || barClose,
+            close: barClose,
+            volume: parseFloat((bar.volume as any) || 0),
+          });
         }
       }
     );

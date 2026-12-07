@@ -409,12 +409,17 @@ export const useTradingStore = create<TradingState>()(
 
             // Arm the fill-linked TP/SL watch (2026-11-23 review P1): only
             // once the venue accepted the order — a rejected submission
-            // must not leave protection triggers behind.
+            // must not leave protection triggers behind. If the venue filled
+            // synchronously (e.g. MARKET order), arm the protection triggers
+            // immediately instead of waiting for a future status transition.
             if (order.takeProfitPrice || order.stopLossPrice) {
               pendingTpslByOrderId.set(order.clientOrderId, {
                 takeProfitPrice: order.takeProfitPrice,
                 stopLossPrice: order.stopLossPrice,
               });
+              if (status === 'filled' && order.side === 'buy') {
+                createTpslTriggersFromFill(order);
+              }
             }
 
             // The broker moved cash or positions; pull the authoritative view.
@@ -922,9 +927,11 @@ export const useTradingStore = create<TradingState>()(
               });
               if (!reset.ok) {
                 notification.error('error:resetFailed', `RESET_REJECTED: ${await rejectionReason(reset)}`);
+                return;
               }
             } catch {
               notification.error('error:resetFailed', 'RESET_REJECTED: broker unreachable');
+              return;
             }
 
             get().clearLocalState();
@@ -1005,7 +1012,8 @@ export const useTradingStore = create<TradingState>()(
           },
 
           getOpenOrders: () => get().orders.filter((order) => (
-            ['open', 'partial', 'pending', 'submitted'].includes(order.status) && !isConditionalOrder(order.type)
+            ['open', 'partial', 'pending', 'submitted', 'triggered'].includes(order.status) &&
+            (Boolean(order.backendId) || !isConditionalOrder(order.type))
           )),
         };
       },

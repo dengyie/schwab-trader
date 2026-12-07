@@ -69,6 +69,18 @@ export function App() {
       import('./store/automationStore').then(({ useAutomationStore }) => {
         useAutomationStore.getState().resetForLogout();
       });
+      import('./store/walletStore').then(({ useWalletStore }) => {
+        useWalletStore.getState().resetWallet();
+      });
+      import('./store/tradingStore').then(({ useTradingStore }) => {
+        useTradingStore.getState().clearLocalState();
+      });
+      import('./store/watchlistStore').then(({ useWatchlistStore }) => {
+        useWatchlistStore.getState().reset();
+      });
+      import('./store/marketsStore').then(({ useMarketsStore }) => {
+        useMarketsStore.getState().reset();
+      });
       import('./store/notificationStore').then(({ useNotificationStore }) => {
         useNotificationStore.getState().clear();
       });
@@ -91,14 +103,15 @@ export function App() {
   return (
     <Routes>
       <Route element={<AdaptiveLayout />}>
+        <Route path="/overview" element={<PrivateRoute><AssetDetailPage /></PrivateRoute>} />
         <Route path="/trade" element={<PrivateRoute><TradePage /></PrivateRoute>} />
         <Route path="/markets" element={<PrivateRoute><MarketsPage /></PrivateRoute>} />
         <Route path="/wallet" element={<PrivateRoute><WalletPage /></PrivateRoute>} />
         <Route path="/assets" element={<PrivateRoute><AssetDetailPage /></PrivateRoute>} />
         <Route path="/orders" element={<PrivateRoute><OrdersPage /></PrivateRoute>} />
         <Route path="/settings" element={<PrivateRoute><SettingsPage /></PrivateRoute>} />
-        <Route path="/" element={<Navigate to="/trade" replace />} />
-        <Route path="*" element={<Navigate to="/trade" replace />} />
+        <Route path="/" element={<Navigate to="/overview" replace />} />
+        <Route path="*" element={<Navigate to="/overview" replace />} />
       </Route>
     </Routes>
   );

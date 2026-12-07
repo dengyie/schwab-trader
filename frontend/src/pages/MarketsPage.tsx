@@ -3,6 +3,9 @@ import { useNavigate } from 'react-router-dom';
 import { useI18n } from '../i18n';
 import { Sparkline } from '../components/Chart';
 import { Icon, IconName } from '../components/Icon';
+import { SpotlightGlareCard } from '../components/awesome-ui/SpotlightGlareCard';
+import { EmptyState } from '../components/awesome-ui/EmptyState';
+import { formatMoney } from '../utils/money';
 import { useWatchlistStore } from '../store/watchlistStore';
 import { useInViewOnce } from '../hooks/useInViewOnce';
 import { useIsMobile } from '../hooks/useMediaQuery';
@@ -411,7 +414,15 @@ export function MarketsPage() {
         </div>
 
         <div className={styles.tableArea}>
-          {viewMode === 'table' ? (
+          {filteredMarkets.length === 0 ? (
+            <EmptyState
+              icon="search"
+              title="No matching instruments"
+              description="Try clearing the search filter or switching market scope."
+              actionLabel={searchTerm ? 'Clear filter' : undefined}
+              onAction={searchTerm ? () => { setSearchTerm(''); setCategory('All'); } : undefined}
+            />
+          ) : viewMode === 'table' ? (
             <table className={styles.table}>
               <thead>
                 <tr>
@@ -443,13 +454,13 @@ export function MarketsPage() {
                       </div>
                     </td>
                     <td className="tabular-nums font-medium">
-                      {m.ticker ? formatPrice(m.ticker.price) : '---'}
+                      {m.ticker ? formatMoney(m.ticker.price, m.ticker.currency) : '---'}
                     </td>
                     <td className={`tabular-nums ${(m.ticker?.priceChangePercent ?? 0) >= 0 ? 'price-up' : 'price-down'}`}>
                       {m.ticker ? `${m.ticker.priceChangePercent > 0 ? '+' : ''}${m.ticker.priceChangePercent.toFixed(2)}%` : '---'}
                     </td>
                     <td className="tabular-nums text-secondary">
-                      ${m.ticker ? formatVolume(m.ticker.quoteVolume24h) : '---'}
+                      {m.ticker ? formatMoney(m.ticker.quoteVolume24h, m.ticker.currency, { decimals: 0 }) : '---'}
                     </td>
                     <td>
                       <div className={styles.indicatorCell}>
@@ -488,14 +499,20 @@ export function MarketsPage() {
           ) : (
             <div className={styles.grid}>
               {filteredMarkets.map(m => (
-                <div key={m.symbol} className={styles.card} onClick={() => handleSelect(m.symbol)}>
+                <SpotlightGlareCard
+                  key={m.symbol}
+                  glareOpacity={0.14}
+                  enableTilt={false}
+                  className={`${styles.card} !bg-[var(--bg-secondary)] !border-[var(--border-subtle)] !text-[var(--text-primary)] !shadow-none`}
+                  onClick={() => handleSelect(m.symbol)}
+                >
                   <div className={styles.cardTop}>
                     <span className={styles.cardSymbol}>{parseSymbol(m.symbol).base}</span>
                     <span className={`${styles.cardChange} ${(m.ticker?.priceChangePercent ?? 0) >= 0 ? 'price-up' : 'price-down'}`}>
-                      {m.ticker?.priceChangePercent.toFixed(2)}%
+                      {m.ticker ? `${m.ticker.priceChangePercent > 0 ? '+' : ''}${m.ticker.priceChangePercent.toFixed(2)}%` : '---'}
                     </span>
                   </div>
-                  <div className={styles.cardPrice}>{m.ticker ? formatPrice(m.ticker.price) : '---'}</div>
+                  <div className={styles.cardPrice}>{m.ticker ? formatMoney(m.ticker.price, m.ticker.currency) : '---'}</div>
                   <div className={styles.cardChart}>
                     <LazySparkline
                       symbol={m.symbol}
@@ -508,10 +525,10 @@ export function MarketsPage() {
                     />
                   </div>
                   <div className={styles.cardFooter}>
-                    <span className="text-secondary">Vol: ${formatVolume(m.ticker?.quoteVolume24h ?? 0)}</span>
+                    <span className="text-secondary">Vol: {m.ticker ? formatVolume(m.ticker.quoteVolume24h) : '---'}</span>
                     <button className={styles.miniTradeBtn}>Trade</button>
                   </div>
-                </div>
+                </SpotlightGlareCard>
               ))}
             </div>
           )}

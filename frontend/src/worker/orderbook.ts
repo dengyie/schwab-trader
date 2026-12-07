@@ -438,7 +438,7 @@ export class OrderBookManager {
    */
   getMetrics(): DerivedMetrics {
     const orderBook = this.getOrderBook();
-    const now = performance.now();
+    const now = Date.now();
 
     // Get best bid/ask
     const bestBid = orderBook.bids[0];

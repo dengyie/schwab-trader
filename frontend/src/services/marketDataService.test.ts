@@ -14,8 +14,8 @@ vi.mock('./apiClient', () => ({
   apiFetch: (...args: unknown[]) => fetchMock(...args),
 }));
 
-import { fetchAllTickers } from './marketDataService';
-import type { MarketTicker } from './marketDataService';
+import { fetchAllTickers, fetchGlobalIndices } from './marketDataService';
+import type { GlobalIndicesResponse, MarketTicker } from './marketDataService';
 
 function ticker(symbol: string, price: number): MarketTicker {
   return {
@@ -103,5 +103,54 @@ describe('fetchAllTickers - conditional requests', () => {
     expect(rows[0].price).toBe(101.5);
     const [, init] = fetchMock.mock.calls[1];
     expect((init as RequestInit).headers).toEqual({ 'If-None-Match': 'W/"tickers-JP-e1"' });
+  });
+});
+
+describe('fetchGlobalIndices - conditional requests', () => {
+  it('fetches global indices and revalidates with If-None-Match on 304', async () => {
+    const sample: GlobalIndicesResponse = {
+      updated_at: 1731300000000,
+      clocks: {},
+      indices: [
+        {
+          symbol: '^GSPC',
+          market: 'US',
+          currency: 'USD',
+          name_en: 'S&P 500',
+          name_zh: '标普 500',
+          proxy_symbol: 'SPY',
+          price: 5900,
+          prev_close: 5850,
+          change: 50,
+          change_pct: 0.85,
+          day_high: 5910,
+          day_low: 5840,
+          sparkline: [5850, 5880, 5900],
+        },
+      ],
+    };
+
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: (k: string) => (k.toLowerCase() === 'etag' ? 'W/"indices-e1"' : null) },
+      json: async () => sample,
+    });
+
+    const first = await fetchGlobalIndices();
+    expect(first?.indices[0]?.symbol).toBe('^GSPC');
+
+    vi.setSystemTime(Date.now() + 20_000);
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 304,
+      headers: { get: () => null },
+      json: async () => null,
+    });
+
+    const second = await fetchGlobalIndices();
+    expect(second?.indices[0]?.price).toBe(5900);
+    const [, init] = fetchMock.mock.calls[1];
+    expect((init as RequestInit).headers).toEqual({ 'If-None-Match': 'W/"indices-e1"' });
   });
 });

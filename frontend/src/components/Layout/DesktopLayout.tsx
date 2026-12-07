@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Outlet, Link, useLocation } from 'react-router-dom';
 import { DataConfidenceBar } from '../DataConfidenceBar';
 import { ThemeToggle } from '../ThemeToggle';
@@ -5,6 +6,8 @@ import { LanguageToggle } from '../LanguageToggle';
 import { ToastContainer } from '../Toast';
 import { ShortcutsHelp } from '../ShortcutsHelp';
 import { SoundToggle } from '../SoundToggle';
+import { GlobalCommandPalette } from '../GlobalCommandPalette';
+import { UiIcon } from '../awesome-ui/UiIcon';
 import { TopNav, AssetSnapshot, AccountMenu } from './index';
 import { Icon } from '../Icon';
 import { useI18n } from '../../i18n';
@@ -16,7 +19,8 @@ export function DesktopLayout() {
   const { t } = useI18n();
   const location = useLocation();
   const { isAuthenticated } = useAuthStore();
-  
+  const [cmdOpen, setCmdOpen] = useState(false);
+
   const showDataConfidenceBar = (location.pathname === '/trade' || location.pathname === '/') && isAuthenticated;
 
   // Keyboard shortcuts
@@ -28,6 +32,7 @@ export function DesktopLayout() {
         const currentTheme = root.getAttribute('data-theme');
         const nextTheme = currentTheme === 'dark' ? 'light' : 'dark';
         root.setAttribute('data-theme', nextTheme);
+        root.classList.toggle('dark', nextTheme === 'dark');
         localStorage.setItem('theme', nextTheme);
       },
       description: 'Toggle theme',
@@ -41,17 +46,28 @@ export function DesktopLayout() {
 
       {/* Header */}
       <header className="app-header">
-        <div className={styles.logo}>
+        <Link to="/overview" className={styles.logo} style={{ textDecoration: 'none' }}>
           <div className={styles.logoIcon}>
             <Icon name="trending-up" size="lg" strokeWidth={2.5} />
           </div>
           <span className={styles.title}>{t.header.title}</span>
-        </div>
+        </Link>
 
-        {/* Navigation */}
+        {/* Liquid Glass Capsule Navigation */}
         <TopNav />
 
         <div className={styles.actions}>
+          <button
+            type="button"
+            onClick={() => setCmdOpen(true)}
+            className={styles.settingsBtn}
+            style={{ width: 'auto', padding: '0 8px', gap: '6px' }}
+            title="Command Palette (⌘K / Ctrl+K)"
+            aria-label="Open command palette"
+          >
+            <UiIcon name="search" size={14} />
+            <kbd className="font-mono text-[10px] opacity-70">⌘K</kbd>
+          </button>
           <AssetSnapshot />
           <Link 
             to="/settings" 
@@ -84,6 +100,9 @@ export function DesktopLayout() {
 
       {/* Toast Container */}
       <ToastContainer />
+
+      {/* Global Command Palette (⌘K / Ctrl+K) */}
+      <GlobalCommandPalette isOpen={cmdOpen} onOpenChange={setCmdOpen} />
     </div>
   );
 }

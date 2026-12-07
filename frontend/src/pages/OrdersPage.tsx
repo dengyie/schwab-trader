@@ -5,6 +5,7 @@ import { useI18n } from '../i18n';
 import { useMarketsStore } from '../store/marketsStore';
 import { usdValue } from '../utils/money';
 import { Icon, IconName } from '../components/Icon';
+import { EmptyState } from '../components/awesome-ui/EmptyState';
 import { useIsMobile } from '../hooks/useMediaQuery';
 import { MobileOrdersPage } from './mobile';
 import { TriggerList, ExecutionLogList } from '../components/AutomationPanel';
@@ -195,7 +196,7 @@ function OrderTableRow({
       </td>
       <td className={styles.typeCell}>
         <span className={styles.typeBadge}>
-          {order.type === 'limit' ? 'LIMIT' : 'MARKET'}
+          {order.type.toUpperCase().replace(/_/g, ' ')}
         </span>
       </td>
       <td className={`${styles.priceCell} tabular-nums`}>
@@ -646,7 +647,7 @@ export function OrdersPage() {
   // 分类订单
   const openOrders = useMemo(() => 
     orders.filter(o => 
-      ['pending', 'submitted', 'open', 'partial'].includes(o.status) &&
+      ['pending', 'submitted', 'open', 'partial', 'triggered'].includes(o.status) &&
       filterByTime(o.createdAt) &&
       (symbolFilter === 'all' || o.symbol === symbolFilter) &&
       (sideFilter === 'all' || o.side === sideFilter) &&
@@ -656,7 +657,7 @@ export function OrdersPage() {
   
   const historyOrders = useMemo(() => 
     orders.filter(o => 
-      ['filled', 'cancelled', 'rejected'].includes(o.status) &&
+      ['filled', 'cancelled', 'rejected', 'expired'].includes(o.status) &&
       filterByTime(o.updatedAt) &&
       (symbolFilter === 'all' || o.symbol === symbolFilter) &&
       (sideFilter === 'all' || o.side === sideFilter) &&
@@ -951,11 +952,11 @@ export function OrdersPage() {
         {activeTab === 'open' && (
           <div className={styles.tableContainer}>
             {openOrders.length === 0 ? (
-              <div className={styles.empty}>
-                <Icon name="inbox" size="xl" />
-                <h3>No Open Orders</h3>
-                <p>Your active orders will appear here</p>
-              </div>
+              <EmptyState
+                icon="layers"
+                title="No Open Orders"
+                description="Your active orders will appear here"
+              />
             ) : (
               <table className={styles.table}>
                 <thead>
@@ -991,11 +992,11 @@ export function OrdersPage() {
         {activeTab === 'history' && (
           <div className={styles.tableContainer}>
             {historyOrders.length === 0 ? (
-              <div className={styles.empty}>
-                <Icon name="archive" size="xl" />
-                <h3>No Order History</h3>
-                <p>Your completed orders will appear here</p>
-              </div>
+              <EmptyState
+                icon="clock"
+                title="No Order History"
+                description="Your completed orders will appear here"
+              />
             ) : (
               <table className={styles.table}>
                 <thead>
@@ -1030,11 +1031,11 @@ export function OrdersPage() {
         {activeTab === 'trades' && (
           <div className={styles.tableContainer}>
             {allTrades.length === 0 ? (
-              <div className={styles.empty}>
-                <Icon name="activity" size="xl" />
-                <h3>No Trade History</h3>
-                <p>Your executed trades will appear here</p>
-              </div>
+              <EmptyState
+                icon="zap"
+                title="No Trade History"
+                description="Your executed trades will appear here"
+              />
             ) : (
               <table className={styles.table}>
                 <thead>

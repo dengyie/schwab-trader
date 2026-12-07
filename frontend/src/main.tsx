@@ -9,6 +9,7 @@ import './index.css';
 // Set initial theme before React renders
 const initialTheme = localStorage.getItem('theme') ?? 'dark';
 document.documentElement.setAttribute('data-theme', initialTheme);
+document.documentElement.classList.toggle('dark', initialTheme === 'dark');
 
 const rootElement = document.getElementById('root');
 if (!rootElement) {

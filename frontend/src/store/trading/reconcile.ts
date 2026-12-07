@@ -112,11 +112,14 @@ export function mapBackendStatus(raw: string | undefined): OrderStatus {
 
 function mapBackendOrderType(row: BackendOrderRow): OrderType {
   const raw = String(row.order_type || '').toUpperCase();
-  if (raw.includes('LIMIT')) return 'limit';
+  // Check TRAILING before STOP ("TRAILING_STOP" contains "STOP"), and STOP
+  // before LIMIT ("STOP_LIMIT" contains "LIMIT").
+  if (raw.includes('TRAILING')) return 'trailing_stop';
   if (raw.includes('STOP')) {
     // A stop with a limit price is a stop-limit; otherwise it is a stop-market.
     return row.price != null && Number(row.price) > 0 ? 'stop_limit' : 'stop_market';
   }
+  if (raw.includes('LIMIT')) return 'limit';
   return 'market';
 }
 

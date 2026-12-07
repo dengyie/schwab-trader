@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { OrderBookManager } from './orderbook';
 
 describe('OrderBookManager', () => {
@@ -339,6 +339,24 @@ describe('OrderBookManager', () => {
       });
 
       expect(manager.checkStale()).toBe(false);
+    });
+  });
+
+  describe('trade intensity and VWAP wall-clock decay', () => {
+    it('decays tradeIntensity after the 10s window expires', () => {
+      vi.useFakeTimers();
+      try {
+        const baseTime = 1_760_000_000_000;
+        vi.setSystemTime(baseTime);
+        manager.applyQuote({ symbol: 'SPY', bid: 500, ask: 500.1, timestamp: new Date(baseTime).toISOString() });
+        manager.addTrade(500.05, 10, baseTime);
+        expect(manager.getMetrics().tradeIntensity).toBe(1);
+
+        vi.setSystemTime(baseTime + 11_000);
+        expect(manager.getMetrics().tradeIntensity).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });

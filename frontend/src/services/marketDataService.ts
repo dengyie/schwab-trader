@@ -5,6 +5,29 @@
 
 import { handleApiError, logError } from '../utils/errorHandler';
 import { apiFetch } from './apiClient';
+import type { MarketClockInfo, MarketCode } from '../types/markets';
+
+export interface MarketIndexQuote {
+  symbol: string;
+  market: MarketCode;
+  currency: string;
+  name_en: string;
+  name_zh: string;
+  proxy_symbol: string;
+  price: number | null;
+  prev_close: number | null;
+  change: number | null;
+  change_pct: number | null;
+  day_high: number | null;
+  day_low: number | null;
+  sparkline: number[];
+}
+
+export interface GlobalIndicesResponse {
+  updated_at: number;
+  clocks: Record<string, MarketClockInfo>;
+  indices: MarketIndexQuote[];
+}
 
 export interface MarketTicker {
   symbol: string;
@@ -111,6 +134,34 @@ export async function fetchAllMarketsTickers(
     }),
   );
   return results.flat().sort((a, b) => b.quoteVolume24h - a.quoteVolume24h);
+}
+
+let indicesCache: { fetchedAt: number; payload: GlobalIndicesResponse; etag?: string } | null = null;
+const INDICES_CACHE_TTL = 15000;
+
+/** 获取全市场大盘指数及交易时段时钟（带 ETag 条件请求缓存）。 */
+export async function fetchGlobalIndices(): Promise<GlobalIndicesResponse | null> {
+  const now = Date.now();
+  if (indicesCache && now - indicesCache.fetchedAt < INDICES_CACHE_TTL) {
+    return indicesCache.payload;
+  }
+  try {
+    const headers: Record<string, string> = {};
+    if (indicesCache?.etag) headers['If-None-Match'] = indicesCache.etag;
+    const response = await apiFetch('/market/indices', { headers });
+    if (response.status === 304 && indicesCache) {
+      indicesCache = { ...indicesCache, fetchedAt: now };
+      return indicesCache.payload;
+    }
+    if (!response.ok) throw response;
+    const payload: GlobalIndicesResponse = await response.json();
+    const etag = response.headers.get('etag') || undefined;
+    indicesCache = { fetchedAt: now, payload, etag };
+    return payload;
+  } catch (error) {
+    logError(handleApiError(error));
+    return indicesCache ? indicesCache.payload : null;
+  }
 }
 
 export async function fetchSparkline(symbol: string): Promise<MarketSparkline | null> {

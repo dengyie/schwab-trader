@@ -22,6 +22,7 @@ from app.models.trading import (
     OrderSide, OrderType, Order, Position, Portfolio, Quote, Bar
 )
 from app.engine.base_broker import BaseBroker
+from app.engine.market_indices import get_global_indices
 from app.adapters.model_exporter import ModelFeatureExporter
 from app.adapters.yahoo_adapter import YahooFinanceAdapter
 from app.core.auth import require_auth
@@ -661,6 +662,26 @@ def create_api_router(broker: BaseBroker, feed: Any) -> APIRouter:
 
         _tickers_cache[code] = (time.time(), tickers)
         return _tickers_response(response, code, tickers, if_none_match)
+
+    @router.get("/market/indices", dependencies=[Depends(require_auth)])
+    def get_indices(
+        response: Response,
+        if_none_match: Optional[str] = Header(None),
+    ) -> Any:
+        """Broad-market indices & session clocks across US / HK / JP / CN."""
+        payload = get_global_indices(actual_feed)
+        body = json.dumps(
+            payload["indices"], sort_keys=True, separators=(",", ":"), default=str
+        )
+        etag = f'W/"indices-{hashlib.sha1(body.encode()).hexdigest()[:16]}"'
+        headers = {
+            "ETag": etag,
+            "Cache-Control": "private, max-age=30",
+        }
+        if _etag_matches(if_none_match, etag):
+            return Response(status_code=304, headers=headers)
+        response.headers.update(headers)
+        return payload
 
     @router.get("/market/quote", dependencies=[Depends(require_auth)])
     def get_quote(symbol: str = "SPY", market: Optional[str] = None) -> Dict[str, Any]:

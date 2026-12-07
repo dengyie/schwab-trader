@@ -201,6 +201,34 @@ describe('reconcileOrders', () => {
     expect(merged[0].type).toBe('market');
   });
 
+  it('classifies STOP_LIMIT and TRAILING_STOP rows without limit/stop collision', () => {
+    const merged = reconcileOrders([], [
+      {
+        order_id: 'ord_sl',
+        symbol: 'SPY',
+        side: 'SELL',
+        order_type: 'STOP_LIMIT',
+        quantity: 10,
+        price: 495,
+        stop_price: 500,
+        status: 'OPEN',
+      },
+      {
+        order_id: 'ord_trl',
+        symbol: 'AAPL',
+        side: 'SELL',
+        order_type: 'TRAILING_STOP',
+        quantity: 5,
+        trail_value: 2,
+        trail_type: 'percent',
+        status: 'OPEN',
+      },
+    ]);
+
+    expect(merged.find((o) => o.backendId === 'ord_sl')?.type).toBe('stop_limit');
+    expect(merged.find((o) => o.backendId === 'ord_trl')?.type).toBe('trailing_stop');
+  });
+
   it('keeps unsent conditional and OCO-limit orders across a refresh', () => {
     const conditional = order('auto_1', { type: 'stop_market', status: 'open', triggerPrice: '90' });
     const ocoLimit = order('oco_1', { type: 'limit', status: 'open', isOcoOrder: true });

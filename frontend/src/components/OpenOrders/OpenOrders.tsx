@@ -51,7 +51,7 @@ function OrderRow({ order }: { order: PaperOrder }) {
             {isBuy ? 'B' : 'S'}
           </span>
           <span className={styles.typeBadge}>
-            {order.type === 'limit' ? 'LMT' : 'MKT'}
+            {order.type === 'limit' ? 'LMT' : order.type === 'market' ? 'MKT' : order.type === 'stop_limit' ? 'STP-L' : order.type === 'trailing_stop' ? 'TRL' : 'STP'}
           </span>
         </div>
       </td>

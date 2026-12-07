@@ -82,25 +82,29 @@ export function MobileOrderEntry({
   }, [price, quantity, type, metrics]);
 
   const getMaxQuantity = useCallback(() => {
-    if (side === 'buy' && quoteBalance && metrics) {
+    if (side === 'buy' && (quoteBalance || (isForeignMarket && balances?.length)) && metrics) {
       // F2：口径改为券商购买力（保证金账户 ≈ 2x cash），未同步时回退 cash。
-      const av = buyingPower;
+      const usdAv = buyingPower;
+      const rate = isForeignMarket ? useMarketsStore.getState().usdPerUnit(quoteAsset) : 1;
+      const av = rate > 0 ? usdAv / rate : usdAv;
       const p = type === 'limit' && price ? parseFloat(price) : parseFloat(metrics.mid);
       return p > 0 ? av / p : 0;
     } else if (side === 'sell' && baseBalance) {
       return parseFloat(baseBalance.available);
     }
     return 0;
-  }, [side, type, price, quoteBalance, baseBalance, metrics, buyingPower]);
+  }, [side, type, price, quoteBalance, baseBalance, metrics, buyingPower, isForeignMarket, balances, quoteAsset]);
 
   const updateQuantityFromPercent = useCallback((pct: number) => {
     const max = getMaxQuantity();
     if (max > 0) {
-      setQuantity((max * pct / 100).toFixed(6));
+      const raw = (max * pct) / 100;
+      const stepped = lotSize > 1 ? Math.floor(raw / lotSize) * lotSize : raw;
+      if (stepped > 0) setQuantity(lotSize > 1 ? String(stepped) : stepped.toFixed(6));
       setQuantityPercent(pct);
       trigger('selection');
     }
-  }, [getMaxQuantity, trigger]);
+  }, [getMaxQuantity, lotSize, trigger]);
 
   const handleSubmit = () => {
     if (dataConfidence.level === 'stale') {
@@ -137,14 +141,17 @@ export function MobileOrderEntry({
     const costUsd = (() => {
       const p = type === 'limit' ? parseFloat(price) : parseFloat(metrics?.mid || '0');
       const q = parseFloat(quantity);
-      return Number.isFinite(p) && Number.isFinite(q) ? p * q : 0;
+      if (!Number.isFinite(p) || !Number.isFinite(q)) return 0;
+      const rate = isForeignMarket ? useMarketsStore.getState().usdPerUnit(quoteAsset) : 1;
+      const fx = Number.isFinite(rate) && rate > 0 ? rate : 1;
+      return p * q * fx;
     })();
     if (side === 'buy' && costUsd > 0) {
       if (costUsd > buyingPower + 1e-6) {
         toast.error(
           formatMessage(t.toast?.insufficientBuyingPower || '购买力不足：订单总额 {total} 超过购买力 {power}', {
-            total: `${costUsd.toFixed(2)}`,
-            power: `${buyingPower.toFixed(2)}`,
+            total: `$${costUsd.toFixed(2)}`,
+            power: `$${buyingPower.toFixed(2)}`,
           }),
         );
         return;
@@ -153,9 +160,9 @@ export function MobileOrderEntry({
       if (costUsd > cashAvail + 1e-6) {
         toast.warning(
           formatMessage(t.toast?.marginWarning || '订单将动用保证金（总额 {total} > 现金 {cash}），成交依赖购买力 {power}', {
-            total: `${costUsd.toFixed(2)}`,
-            cash: `${cashAvail.toFixed(2)}`,
-            power: `${buyingPower.toFixed(2)}`,
+            total: `$${costUsd.toFixed(2)}`,
+            cash: `$${cashAvail.toFixed(2)}`,
+            power: `$${buyingPower.toFixed(2)}`,
           }),
         );
       }

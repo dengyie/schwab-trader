@@ -231,8 +231,10 @@ def _canonical_jp(base: str) -> str:
 
 def _canonical_cn(base: str, suffix: Optional[str]) -> str:
     # Yahoo uses .SS for Shanghai and .SZ for Shenzhen; .SH is the SSE's own
-    # suffix and must be folded onto Yahoo's spelling.
-    if suffix in ("SZ", "SH"):
+    # suffix and must be folded onto Yahoo's spelling. Preserve explicit .SS/.SZ
+    # suffixes so Shanghai indices like 000001.SS (SSE Composite) and 000300.SS
+    # are not misrouted to Shenzhen (000001.SZ Ping An Bank).
+    if suffix in ("SZ", "SH", "SS"):
         tail = "SZ" if suffix == "SZ" else "SS"
     elif base.startswith(("6", "9", "5")):
         tail = "SS"

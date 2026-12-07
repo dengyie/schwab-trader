@@ -45,6 +45,7 @@ class TestResolveSymbol:
     def test_cn_suffix_folding(self):
         assert resolve_symbol("600519.SS").symbol == "600519.SS"
         assert resolve_symbol("600519.SH").symbol == "600519.SS"
+        assert resolve_symbol("000001.SS").symbol == "000001.SS"
         assert resolve_symbol("000001.SZ").symbol == "000001.SZ"
 
     def test_bare_numeric_with_hint(self):

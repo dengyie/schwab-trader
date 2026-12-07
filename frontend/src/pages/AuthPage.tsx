@@ -6,6 +6,8 @@ import { Icon } from '../components/Icon';
 import { useIsMobile } from '../hooks/useMediaQuery';
 import { LanguageToggle } from '../components/LanguageToggle';
 import { ThemeToggle } from '../components/ThemeToggle';
+import { FluidContourBackdrop } from '../components/awesome-ui/FluidContourBackdrop';
+import { LiquidGlass } from '../components/awesome-ui/LiquidGlass';
 import styles from './AuthPage.module.css';
 
 export const AuthPage: React.FC = () => {
@@ -21,7 +23,7 @@ export const AuthPage: React.FC = () => {
     if (isAuthenticated) {
       // Account balances always come from the broker (/api/portfolio + WS
       // snapshots). The old local "initial grant" fabricated money and is gone.
-      navigate('/trade');
+      navigate('/overview');
     }
   }, [isAuthenticated, navigate]);
 
@@ -46,9 +48,13 @@ export const AuthPage: React.FC = () => {
 
   return (
     <div className={styles.container}>
-      <div className={styles.decor}>
-        <div className={styles.grid} />
-      </div>
+      <FluidContourBackdrop
+        inkColor={[0.25, 0.48, 0.85]}
+        paperColor={[0.04, 0.06, 0.1]}
+        speed={0.025}
+        interactive
+        className="pointer-events-none"
+      />
       <div className={styles.overlay} />
       
       {/* Quick Settings Bar - Desktop Only */}
@@ -60,7 +66,13 @@ export const AuthPage: React.FC = () => {
         </div>
       )}
 
-      <div className={styles.card}>
+      <LiquidGlass
+        variant="card"
+        intensity="thick"
+        interactive
+        glareOpacity={0.2}
+        className={`${styles.card} !bg-[#121622]/75 !border-white/10 !text-slate-100`}
+      >
         <div className={styles.header}>
           <div className={styles.logo}>
             <Icon name="activity" size={isMobile ? "lg" : "xl"} strokeWidth={3} />
@@ -161,7 +173,7 @@ export const AuthPage: React.FC = () => {
             </div>
           </div>
         )}
-      </div>
+      </LiquidGlass>
     </div>
   );
 };

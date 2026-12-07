@@ -352,14 +352,17 @@ export function OrderEntry({ priceFromOrderBook, sideFromOrderBook, compact: _co
         ? (type === 'limit' ? parseFloat(price) : parseFloat(metrics?.mid || '0'))
         : parseFloat(limitPrice || triggerPrice || ocoLimitPrice || '0');
       const q = parseFloat(quantity);
-      return Number.isFinite(effectivePrice) && Number.isFinite(q) ? effectivePrice * q : 0;
+      if (!Number.isFinite(effectivePrice) || !Number.isFinite(q)) return 0;
+      const rate = isForeignMarket ? useMarketsStore.getState().usdPerUnit(quoteAsset) : 1;
+      const fx = Number.isFinite(rate) && rate > 0 ? rate : 1;
+      return effectivePrice * q * fx;
     })();
     if (side === 'buy' && costUsd > 0) {
       if (costUsd > buyingPower + 1e-6) {
         toast.error(
           (t.toast.insufficientBuyingPower || '购买力不足：订单总额 {total} 超过购买力 {power}')
-            .replace('{total}', `${currencySymbol(quoteAsset)}${costUsd.toFixed(2)}`)
-            .replace('{power}', `${currencySymbol(quoteAsset)}${buyingPower.toFixed(2)}`),
+            .replace('{total}', `$${costUsd.toFixed(2)}`)
+            .replace('{power}', `$${buyingPower.toFixed(2)}`),
         );
         return;
       }
@@ -368,9 +371,9 @@ export function OrderEntry({ priceFromOrderBook, sideFromOrderBook, compact: _co
         // margin territory
         toast.warning(
           (t.toast.marginWarning || '订单将动用保证金（总额 {total} > 现金 {cash}），成交依赖购买力 {power}')
-            .replace('{total}', `${currencySymbol(quoteAsset)}${costUsd.toFixed(2)}`)
-            .replace('{cash}', `${currencySymbol(quoteAsset)}${parseFloat(quoteBalance?.available || '0').toFixed(2)}`)
-            .replace('{power}', `${currencySymbol(quoteAsset)}${buyingPower.toFixed(2)}`),
+            .replace('{total}', `$${costUsd.toFixed(2)}`)
+            .replace('{cash}', `$${cashAvail.toFixed(2)}`)
+            .replace('{power}', `$${buyingPower.toFixed(2)}`),
         );
       }
     }
