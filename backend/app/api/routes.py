@@ -22,7 +22,7 @@ from app.models.trading import (
     OrderSide, OrderType, Order, Position, Portfolio, Quote, Bar
 )
 from app.engine.base_broker import BaseBroker
-from app.engine.market_indices import get_global_indices
+from app.engine.market_indices import get_crypto_leaders, get_global_indices
 from app.adapters.model_exporter import ModelFeatureExporter
 from app.adapters.yahoo_adapter import YahooFinanceAdapter
 from app.core.auth import require_auth
@@ -668,7 +668,7 @@ def create_api_router(broker: BaseBroker, feed: Any) -> APIRouter:
         response: Response,
         if_none_match: Optional[str] = Header(None),
     ) -> Any:
-        """Broad-market indices & session clocks across US / HK / JP / CN."""
+        """Broad-market indices & session clocks across US / HK / JP / CN / CRYPTO."""
         payload = get_global_indices(actual_feed)
         body = json.dumps(
             payload["indices"], sort_keys=True, separators=(",", ":"), default=str
@@ -682,6 +682,44 @@ def create_api_router(broker: BaseBroker, feed: Any) -> APIRouter:
             return Response(status_code=304, headers=headers)
         response.headers.update(headers)
         return payload
+
+    @router.get("/market/crypto/leaders", dependencies=[Depends(require_auth)])
+    def get_crypto_market_leaders(
+        response: Response,
+        if_none_match: Optional[str] = Header(None),
+    ) -> Any:
+        """Top tradable cryptocurrencies by market cap + 7d sparklines & macro."""
+        payload = get_crypto_leaders()
+        body = json.dumps(
+            payload["leaders"], sort_keys=True, separators=(",", ":"), default=str
+        )
+        etag = f'W/"crypto-leaders-{hashlib.sha1(body.encode()).hexdigest()[:16]}"'
+        headers = {
+            "ETag": etag,
+            "Cache-Control": "private, max-age=60",
+        }
+        if _etag_matches(if_none_match, etag):
+            return Response(status_code=304, headers=headers)
+        response.headers.update(headers)
+        return payload
+
+    @router.get("/market/depth", dependencies=[Depends(require_auth)])
+    def get_order_book_depth(symbol: str = "BTC-USD", market: Optional[str] = None) -> Dict[str, Any]:
+        """L2 bid/ask depth ladder when the symbol's feed publishes a book."""
+        sym = _normalize_symbol(symbol, market)
+        getter = getattr(actual_feed, "get_order_book", None)
+        depth = getter(sym) if callable(getter) else None
+        if depth:
+            return depth
+        return {"symbol": sym, "bids": [], "asks": [], "ts": 0}
+
+    @router.get("/market/trades", dependencies=[Depends(require_auth)])
+    def get_market_trades(symbol: str = "BTC-USD", market: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Recent real prints from the symbol's execution tape."""
+        sym = _normalize_symbol(symbol, market)
+        getter = getattr(actual_feed, "get_recent_trades", None)
+        trades = getter(sym) if callable(getter) else []
+        return [t.model_dump(mode="json") for t in (trades or [])]
 
     @router.get("/market/quote", dependencies=[Depends(require_auth)])
     def get_quote(symbol: str = "SPY", market: Optional[str] = None) -> Dict[str, Any]:

@@ -455,7 +455,11 @@ export function MarketsPage() {
                       </div>
                     </td>
                     <td className="tabular-nums font-medium">
-                      {m.ticker ? formatMoney(m.ticker.price, m.ticker.currency) : '---'}
+                      {m.ticker
+                        ? formatMoney(m.ticker.price, m.ticker.currency, {
+                            decimals: m.ticker.price > 0 && m.ticker.price < 1 ? 4 : undefined,
+                          })
+                        : '---'}
                     </td>
                     <td className={`tabular-nums ${(m.ticker?.priceChangePercent ?? 0) >= 0 ? 'price-up' : 'price-down'}`}>
                       {m.ticker ? `${m.ticker.priceChangePercent > 0 ? '+' : ''}${m.ticker.priceChangePercent.toFixed(2)}%` : '---'}

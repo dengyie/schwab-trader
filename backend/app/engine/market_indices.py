@@ -60,14 +60,19 @@ _SPARKLINE_POINTS = 24
 _FETCH_WORKERS = 6
 
 _COINGECKO_GLOBAL_URL = "https://api.coingecko.com/api/v3/global"
+_COINGECKO_MARKETS_URL = "https://api.coingecko.com/api/v3/coins/markets"
 _FEAR_GREED_URL = "https://api.alternative.me/fng/?limit=1"
+_CRYPTO_LEADERS_TTL = 180.0
+_STABLECOIN_SYMBOLS = frozenset({"USDT", "USDC", "DAI", "FDUSD", "TUSD", "USDE", "BUSD", "PYUSD", "USDD"})
 
 _cache_lock = threading.Lock()
 _quote_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _sparkline_cache: Dict[str, Tuple[float, List[float]]] = {}
 _crypto_macro_cache: Optional[Tuple[float, Dict[str, Any]]] = None
+_crypto_leaders_cache: Optional[Tuple[float, List[Dict[str, Any]]]] = None
 _refresh_lock = threading.Lock()
 _macro_refresh_lock = threading.Lock()
+_leaders_refresh_lock = threading.Lock()
 
 
 def _ttl_for(market_code: str) -> float:
@@ -313,10 +318,112 @@ def get_global_indices(feed: Any = None) -> Dict[str, Any]:
     }
 
 
+def _fetch_crypto_leaders_raw() -> Optional[List[Dict[str, Any]]]:
+    """Fetch top tradable crypto assets by market cap (excluding pegged stablecoins)."""
+    try:
+        with httpx.Client(headers={"User-Agent": "Mozilla/5.0"}, timeout=5.0) as client:
+            resp = client.get(
+                _COINGECKO_MARKETS_URL,
+                params={
+                    "vs_currency": "usd",
+                    "order": "market_cap_desc",
+                    "per_page": "18",
+                    "page": "1",
+                    "sparkline": "true",
+                    "price_change_percentage": "24h,7d",
+                },
+            )
+            if resp.status_code != 200:
+                return None
+            rows = resp.json() or []
+            out: List[Dict[str, Any]] = []
+            for row in rows:
+                sym = str(row.get("symbol") or "").upper()
+                if not sym or sym in _STABLECOIN_SYMBOLS or not sym.isalnum() or len(sym) > 10:
+                    continue
+                price = row.get("current_price")
+                if not isinstance(price, (int, float)) or price <= 0:
+                    continue
+                sp = ((row.get("sparkline_in_7d") or {}).get("price")) or []
+                # Downsample 168 hourly points to 28 evenly spaced points for crisp mini-charts.
+                if len(sp) > 28:
+                    step = max(1, len(sp) // 28)
+                    sp = [round(float(p), 6) for p in sp[::step]][-28:]
+                else:
+                    sp = [round(float(p), 6) for p in sp]
+                out.append({
+                    "id": str(row.get("id") or sym.lower()),
+                    "symbol": sym,
+                    "pair": f"{sym}-USD",
+                    "name": str(row.get("name") or sym),
+                    "rank": int(row.get("market_cap_rank") or (len(out) + 1)),
+                    "price": round(float(price), 6),
+                    "market_cap": float(row.get("market_cap") or 0),
+                    "volume_24h": float(row.get("total_volume") or 0),
+                    "high_24h": float(row.get("high_24h") or price),
+                    "low_24h": float(row.get("low_24h") or price),
+                    "change_24h_pct": round(float(row.get("price_change_percentage_24h") or 0), 2),
+                    "change_7d_pct": round(float(row.get("price_change_percentage_7d_in_currency") or 0), 2),
+                    "sparkline_7d": sp,
+                })
+                if len(out) >= 12:
+                    break
+            return out or None
+    except Exception as exc:
+        logger.debug("Crypto leaders fetch skipped: %s", exc)
+        return None
+
+
+def get_crypto_leaders() -> Dict[str, Any]:
+    """Return cached top tradable crypto assets by market cap + macro snapshot."""
+    global _crypto_leaders_cache
+    now = time.time()
+    with _cache_lock:
+        hit = _crypto_leaders_cache
+    if hit is not None and (now - hit[0] < _CRYPTO_LEADERS_TTL):
+        return {
+            "updated_at": int(hit[0] * 1000),
+            "leaders": [dict(r) for r in hit[1]],
+            "macro": _get_crypto_macro(now),
+        }
+    if not settings.intl_market_data_enabled:
+        return {
+            "updated_at": int((hit[0] if hit else now) * 1000),
+            "leaders": [dict(r) for r in hit[1]] if hit else [],
+            "macro": _get_crypto_macro(now),
+        }
+
+    with _leaders_refresh_lock:
+        with _cache_lock:
+            hit = _crypto_leaders_cache
+        if hit is not None and (time.time() - hit[0] < _CRYPTO_LEADERS_TTL):
+            return {
+                "updated_at": int(hit[0] * 1000),
+                "leaders": [dict(r) for r in hit[1]],
+                "macro": _get_crypto_macro(time.time()),
+            }
+        fresh = _fetch_crypto_leaders_raw()
+        ts = time.time()
+        with _cache_lock:
+            if fresh:
+                _crypto_leaders_cache = (ts, fresh)
+                leaders = [dict(r) for r in fresh]
+            elif _crypto_leaders_cache is not None:
+                leaders = [dict(r) for r in _crypto_leaders_cache[1]]
+            else:
+                leaders = []
+    return {
+        "updated_at": int(now * 1000),
+        "leaders": leaders,
+        "macro": _get_crypto_macro(now),
+    }
+
+
 def clear_indices_cache() -> None:
     """Reset in-memory index caches (used by tests)."""
-    global _crypto_macro_cache
+    global _crypto_macro_cache, _crypto_leaders_cache
     with _cache_lock:
         _quote_cache.clear()
         _sparkline_cache.clear()
         _crypto_macro_cache = None
+        _crypto_leaders_cache = None

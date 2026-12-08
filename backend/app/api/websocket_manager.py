@@ -261,3 +261,14 @@ class WebSocketManager:
             json.dumps(sym), body,
         )
         await self._send_many(payload, targets)
+
+    async def broadcast_depth(self, symbol: str, depth: Dict[str, Any]) -> None:
+        """Broadcast L2 depth snapshot for venues with active order books."""
+        sym = symbol.upper()
+        targets = self._targets(sym)
+        if not targets:
+            return
+        payload = self._envelope("DEPTH_UPDATE", depth)
+        if payload is None:
+            return
+        await self._send_many(payload, targets)

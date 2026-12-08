@@ -43,7 +43,7 @@ function formatQuantity(qty: string): string {
   const num = parseFloat(qty);
   if (num >= 1000) return num.toFixed(2);
   if (num >= 1) return num.toFixed(4);
-  return num.toFixed(5);
+  return num.toFixed(6);
 }
 
 function formatTime(timestamp: number): string {

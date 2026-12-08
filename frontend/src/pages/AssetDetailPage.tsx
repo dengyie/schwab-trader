@@ -19,7 +19,9 @@ import { formatMoney, formatPriceByDecimals, usdValue } from '../utils/money';
 import { apiFetch } from '../services/apiClient';
 import {
   fetchAllMarketsTickers,
+  fetchCryptoLeaders,
   fetchGlobalIndices,
+  type CryptoLeadersResponse,
   type GlobalIndicesResponse,
   type MarketIndexQuote,
   type MarketTicker,
@@ -449,6 +451,7 @@ export function AssetDetailPage() {
   const [equityHistory, setEquityHistory] = useState<EquityHistory | null>(null);
   const [equityLoading, setEquityLoading] = useState(true);
   const [indicesResp, setIndicesResp] = useState<GlobalIndicesResponse | null>(null);
+  const [cryptoLeaders, setCryptoLeaders] = useState<CryptoLeadersResponse | null>(null);
   const [allTickers, setAllTickers] = useState<MarketTicker[]>([]);
   const [refreshingMarkets, setRefreshingMarkets] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -480,13 +483,19 @@ export function AssetDetailPage() {
         })
         .catch(() => {});
 
+      const leadersPromise = fetchCryptoLeaders()
+        .then((leadersData) => {
+          if (leadersData) setCryptoLeaders(leadersData);
+        })
+        .catch(() => {});
+
       const tickersPromise = fetchAllMarketsTickers(MARKET_CODES)
         .then((tickerData) => {
           if (tickerData.length > 0) setAllTickers(tickerData);
         })
         .catch(() => {});
 
-      await Promise.allSettled([idxPromise, tickersPromise]);
+      await Promise.allSettled([idxPromise, leadersPromise, tickersPromise]);
     } finally {
       setRefreshingMarkets(false);
     }
@@ -1333,6 +1342,18 @@ export function AssetDetailPage() {
                       </span>
                     )}
                   </span>
+                  <div className={styles.macroMeterTrack}>
+                    <div
+                      className={styles.macroMeterBtc}
+                      style={{ width: `${Math.min(100, Math.max(0, indicesResp.crypto_macro.btc_dominance))}%` }}
+                    />
+                    {typeof indicesResp.crypto_macro.eth_dominance === 'number' && (
+                      <div
+                        className={styles.macroMeterEth}
+                        style={{ width: `${Math.min(100, Math.max(0, indicesResp.crypto_macro.eth_dominance))}%` }}
+                      />
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -1353,8 +1374,117 @@ export function AssetDetailPage() {
                       ? ` · ${indicesResp.crypto_macro.fear_greed_label}`
                       : ''}
                   </span>
+                  <div className={styles.macroMeterTrack}>
+                    <div
+                      className={`${styles.macroMeterFng} ${
+                        indicesResp.crypto_macro.fear_greed_value <= 30
+                          ? styles.fngFear
+                          : indicesResp.crypto_macro.fear_greed_value >= 60
+                            ? styles.fngGreed
+                            : styles.fngNeutral
+                      }`}
+                      style={{ width: `${Math.min(100, Math.max(0, indicesResp.crypto_macro.fear_greed_value))}%` }}
+                    />
+                  </div>
                 </div>
               )}
+            </div>
+          </div>
+        )}
+
+        {/* Crypto Market Cap Leaderboard */}
+        {cryptoLeaders && cryptoLeaders.leaders.length > 0 && (
+          <div className={styles.cryptoLeadersCard}>
+            <div className={styles.cryptoLeadersHeader}>
+              <div className={styles.cryptoMacroBrand}>
+                <Icon name="activity" size="xs" />
+                <span>{t.assets.cryptoMacro.leadersTitle}</span>
+              </div>
+              <button
+                type="button"
+                className={styles.viewAllBtn}
+                onClick={() => navigate('/markets')}
+              >
+                {t.assets.viewAllMarkets}
+                <Icon name="chevron-right" size="xs" />
+              </button>
+            </div>
+            <div className={styles.cryptoLeadersTableWrap}>
+              <table className={styles.cryptoLeadersTable}>
+                <thead>
+                  <tr>
+                    <th>{t.assets.cryptoMacro.rank}</th>
+                    <th>{t.assets.cryptoMacro.coin}</th>
+                    <th className={styles.numericCol}>{t.assets.colPrice}</th>
+                    <th className={styles.numericCol}>{t.assets.cryptoMacro.change24h}</th>
+                    <th className={styles.numericCol}>{t.assets.cryptoMacro.change7d}</th>
+                    <th className={styles.numericCol}>{t.assets.volume24h}</th>
+                    <th className={styles.numericCol}>{t.assets.cryptoMacro.marketCap}</th>
+                    <th className={styles.centerCol}>{t.assets.cryptoMacro.trend7d}</th>
+                    <th className={styles.rightCol}>{t.assets.cryptoMacro.tradeBtn}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {cryptoLeaders.leaders.slice(0, 8).map((coin) => {
+                    const up24 = coin.change_24h_pct >= 0;
+                    const up7d = coin.change_7d_pct >= 0;
+                    return (
+                      <tr
+                        key={coin.pair}
+                        className={styles.cryptoLeaderRow}
+                        onClick={() => handleTrade(coin.pair)}
+                      >
+                        <td className={styles.rankCell}>{coin.rank}</td>
+                        <td>
+                          <div className={styles.leaderCoinCell}>
+                            <span className={styles.leaderSymbol}>{coin.symbol}</span>
+                            <span className={styles.leaderName}>{coin.name}</span>
+                          </div>
+                        </td>
+                        <td className={styles.numericCell}>
+                          {formatMoney(coin.price, 'USD', {
+                            decimals: coin.price < 1 ? 4 : 2,
+                          })}
+                        </td>
+                        <td className={`${styles.numericCell} ${up24 ? styles.positive : styles.negative}`}>
+                          {formatPercent(coin.change_24h_pct)}
+                        </td>
+                        <td className={`${styles.numericCell} ${up7d ? styles.positive : styles.negative}`}>
+                          {formatPercent(coin.change_7d_pct)}
+                        </td>
+                        <td className={styles.numericCell}>
+                          {formatCompactUsd(coin.volume_24h)}
+                        </td>
+                        <td className={styles.numericCell}>
+                          {formatCompactUsd(coin.market_cap)}
+                        </td>
+                        <td className={styles.centerCell}>
+                          {coin.sparkline_7d.length >= 2 && (
+                            <Sparkline
+                              data={coin.sparkline_7d}
+                              width={72}
+                              height={22}
+                              lineWidth={1.5}
+                            />
+                          )}
+                        </td>
+                        <td className={styles.rightCell}>
+                          <button
+                            type="button"
+                            className={styles.tradeBtnSmall}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleTrade(coin.pair);
+                            }}
+                          >
+                            {t.assets.btnTrade}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
           </div>
         )}

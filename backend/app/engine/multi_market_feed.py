@@ -24,10 +24,19 @@ class MultiMarketFeed:
     # signal we want to report.
     HEALTH_PROBE_TIMEOUT = 1.0
 
-    def __init__(self, us_feed, intl_feed, us_market_code: str = "US"):
+    def __init__(
+        self,
+        us_feed,
+        intl_feed,
+        us_market_code: str = "US",
+        crypto_feed=None,
+        crypto_market_code: str = "CRYPTO",
+    ):
         self._us = us_feed
         self._intl = intl_feed
         self._us_code = us_market_code
+        self._crypto = crypto_feed
+        self._crypto_code = crypto_market_code
 
     # -- routing ----------------------------------------------------------
     def _route(self, symbol: object):
@@ -36,7 +45,23 @@ class MultiMarketFeed:
             return None, None
         if ref.market.code == self._us_code:
             return ref.symbol, self._us
+        if self._crypto is not None and ref.market.code == self._crypto_code:
+            return ref.symbol, self._crypto
         return ref.symbol, self._intl
+
+    def _feed_for_market(self, market: Optional[str]):
+        code = (market or self._us_code).upper()
+        if code == self._us_code:
+            return self._us
+        if self._crypto is not None and code == self._crypto_code:
+            return self._crypto
+        return self._intl
+
+    def _all_feeds(self) -> List[Any]:
+        feeds = [self._us, self._intl]
+        if self._crypto is not None and self._crypto not in feeds:
+            feeds.append(self._crypto)
+        return feeds
 
     # -- quotes -----------------------------------------------------------
     def decorate_quote(self, quote: Optional[Quote]) -> Optional[Quote]:
@@ -126,7 +151,7 @@ class MultiMarketFeed:
         (a watchlist can hold names outside the catalog); without it the market
         catalog is used.
         """
-        feed = self._us if (market or self._us_code).upper() == self._us_code else self._intl
+        feed = self._feed_for_market(market)
         warmer = getattr(feed, "ensure_daily_stats", None)
         if not callable(warmer):
             return
@@ -159,18 +184,52 @@ class MultiMarketFeed:
             logger.warning("Daily stats lookup failed for %s: %s", canonical, exc)
             return {}
 
+    def get_order_book(self, symbol: str) -> Optional[Dict[str, Any]]:
+        canonical, feed = self._route(symbol)
+        if feed is None:
+            return None
+        getter = getattr(feed, "get_order_book", None)
+        if callable(getter):
+            try:
+                return getter(canonical)
+            except Exception as exc:
+                logger.warning("Order book lookup failed for %s: %s", canonical, exc)
+        return None
+
+    def get_recent_trades(self, symbol: str) -> List[Trade]:
+        canonical, feed = self._route(symbol)
+        if feed is None:
+            return []
+        getter = getattr(feed, "get_recent_trades", None)
+        if callable(getter):
+            try:
+                return getter(canonical) or []
+            except Exception as exc:
+                logger.warning("Recent trades lookup failed for %s: %s", canonical, exc)
+        return []
+
     # -- subscriptions ----------------------------------------------------
     def subscribe_quote(self, callback: Callable[[Quote], None]) -> None:
         self._us.subscribe_quote(callback)
         self._intl.subscribe_quote(callback)
+        if self._crypto is not None:
+            self._crypto.subscribe_quote(callback)
 
     def subscribe_bar(self, callback: Callable[[str, Bar], None]) -> None:
         self._us.subscribe_bar(callback)
         self._intl.subscribe_bar(callback)
+        if self._crypto is not None and hasattr(self._crypto, "subscribe_bar"):
+            self._crypto.subscribe_bar(callback)
 
     def subscribe_trade(self, callback: Callable[[Trade], None]) -> None:
         if hasattr(self._us, "subscribe_trade"):
             self._us.subscribe_trade(callback)
+        if self._crypto is not None and hasattr(self._crypto, "subscribe_trade"):
+            self._crypto.subscribe_trade(callback)
+
+    def subscribe_depth(self, callback: Callable[[str, Dict[str, Any]], None]) -> None:
+        if self._crypto is not None and hasattr(self._crypto, "subscribe_depth"):
+            self._crypto.subscribe_depth(callback)
 
     # -- watch (websocket subscriptions) ----------------------------------
     def activate(self, symbol: str) -> None:
@@ -187,9 +246,11 @@ class MultiMarketFeed:
     async def start(self) -> None:
         await self._us.start()
         await self._intl.start()
+        if self._crypto is not None:
+            await self._crypto.start()
 
     async def stop(self) -> None:
-        for feed in (self._intl, self._us):
+        for feed in reversed(self._all_feeds()):
             try:
                 await feed.stop()
             except Exception:
@@ -235,6 +296,13 @@ class MultiMarketFeed:
         # they would add up to 2s of worst case against the route's own
         # HEALTH_BUDGET — a pair of slow probes would then wipe the whole
         # per-feed payload down to a single timeout error.
+        if self._crypto is not None:
+            us_state, intl_state, crypto_state = await asyncio.gather(
+                _probe(self._us, "stream_health"),
+                _probe(self._intl, "health"),
+                _probe(self._crypto, "health"),
+            )
+            return {"us": us_state, "intl": intl_state, "crypto": crypto_state}
         us_state, intl_state = await asyncio.gather(
             _probe(self._us, "stream_health"),
             _probe(self._intl, "health"),
@@ -244,22 +312,31 @@ class MultiMarketFeed:
     # -- attributes read by the API layer ---------------------------------
     @property
     def symbols(self) -> List[str]:
-        return list(dict.fromkeys(list(self._us.symbols) + list(self._intl.symbols)))
+        all_syms = list(self._us.symbols) + list(self._intl.symbols)
+        if self._crypto is not None:
+            all_syms.extend(list(self._crypto.symbols))
+        return list(dict.fromkeys(all_syms))
 
     @property
     def latest_quotes(self) -> Dict[str, Quote]:
         merged: Dict[str, Quote] = dict(getattr(self._intl, "latest_quotes", {}))
+        if self._crypto is not None:
+            merged.update(getattr(self._crypto, "latest_quotes", {}))
         merged.update(getattr(self._us, "latest_quotes", {}))
         return merged
 
     @property
     def last_trade_prices(self) -> Dict[str, float]:
         merged: Dict[str, float] = dict(getattr(self._intl, "last_trade_prices", {}))
+        if self._crypto is not None:
+            merged.update(getattr(self._crypto, "last_trade_prices", {}))
         merged.update(getattr(self._us, "last_trade_prices", {}))
         return merged
 
     @property
     def historical_bars(self) -> Dict[str, List[Bar]]:
         merged: Dict[str, List[Bar]] = dict(getattr(self._intl, "historical_bars", {}))
+        if self._crypto is not None:
+            merged.update(getattr(self._crypto, "historical_bars", {}))
         merged.update(getattr(self._us, "historical_bars", {}))
         return merged

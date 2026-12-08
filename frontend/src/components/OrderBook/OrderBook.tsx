@@ -62,7 +62,7 @@ function formatQuantity(qty: string): string {
   if (!Number.isFinite(num) || num <= 0) return '—';
   if (num >= 1000) return num.toFixed(2);
   if (num >= 1) return num.toFixed(4);
-  return num.toFixed(5);
+  return num.toFixed(6);
 }
 
 interface OrderBookProps {

@@ -526,6 +526,58 @@ async function fetchSnapshot(symbol: string): Promise<void> {
     });
     
     sendOrderBookUpdate();
+
+    // Hydrate L2 depth & recent prints on crypto spot pairs immediately.
+    if (symbol.includes('-') || symbol.includes('/')) {
+      try {
+        const [depthResp, tradesResp] = await Promise.all([
+          fetch(`/api/market/depth?symbol=${encodeURIComponent(symbol)}`, {
+            headers: authHeaders(),
+            signal: AbortSignal.timeout(5_000),
+          }),
+          fetch(`/api/market/trades?symbol=${encodeURIComponent(symbol)}`, {
+            headers: authHeaders(),
+            signal: AbortSignal.timeout(5_000),
+          }),
+        ]);
+        if (currentSymbol !== symbol) return;
+        if (depthResp.ok) {
+          const depth = await depthResp.json();
+          if (depth?.bids?.length || depth?.asks?.length) {
+            orderBookManager?.applyDepth({ bids: depth.bids, asks: depth.asks });
+            sendOrderBookUpdate();
+          }
+        }
+        if (tradesResp.ok) {
+          const rows = await tradesResp.json();
+          if (Array.isArray(rows) && rows.length > 0) {
+            const mapped: Trade[] = [];
+            for (const t of rows.slice(0, 25)) {
+              const p = Number(t.price);
+              const q = Number(t.quantity);
+              if (p > 0) {
+                orderBookManager?.addTrade(p, q > 0 ? q : 0, t.timestamp ? new Date(t.timestamp).getTime() : Date.now());
+                mapped.push({
+                  id: String(t.trade_id || `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`),
+                  symbol: t.symbol,
+                  price: String(p),
+                  quantity: String(q > 0 ? q : 0),
+                  quoteQty: String(p * (q > 0 ? q : 0)),
+                  time: t.timestamp ? new Date(t.timestamp).getTime() : Date.now(),
+                  isBuyerMaker: t.side === 'SELL',
+                  localReceiveTime: performance.now(),
+                });
+              }
+            }
+            if (mapped.length > 0) {
+              sendMessage<TradeUpdatePayload>('TRADE_UPDATE', { trades: mapped });
+            }
+          }
+        }
+      } catch {
+        // Non-fatal: quote snapshot already rendered.
+      }
+    }
   } catch (err) {
     log('error', 'orderbook', 'ob.snapshot_error', { 
       error: String(err),
@@ -556,6 +608,17 @@ function handleMessage(data: unknown): void {
     if (quote && (!currentSymbol || quote.symbol?.toUpperCase() === currentSymbol.toUpperCase())) {
       orderBookManager?.applyQuote(quote);
       sendOrderBookUpdate();
+    }
+    return;
+  }
+
+  if (msg.type === 'DEPTH_UPDATE') {
+    const d = msg.data;
+    if (d && (!currentSymbol || String(d.symbol || '').toUpperCase() === currentSymbol.toUpperCase())) {
+      if ((d.bids && d.bids.length > 0) || (d.asks && d.asks.length > 0)) {
+        orderBookManager?.applyDepth({ bids: d.bids || [], asks: d.asks || [] });
+        sendOrderBookUpdate();
+      }
     }
     return;
   }

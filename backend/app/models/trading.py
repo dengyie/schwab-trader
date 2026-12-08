@@ -41,6 +41,8 @@ class Quote(BaseModel):
     symbol: str
     bid: float
     ask: float
+    bid_size: Optional[float] = None
+    ask_size: Optional[float] = None
     last: float
     volume: int = 0
     timestamp: datetime = Field(default_factory=utc_now)
@@ -64,7 +66,7 @@ class Quote(BaseModel):
     @property
     def mid_price(self) -> float:
         if self.bid > 0 and self.ask > 0:
-            return round((self.bid + self.ask) / 2.0, 4)
+            return round((self.bid + self.ask) / 2.0, 8)
         return self.last
 
 

@@ -359,6 +359,51 @@ describe('OrderBookManager', () => {
       }
     });
   });
+
+  describe('crypto fractional book & depth preservation', () => {
+    it('preserves fractional top-of-book sizes and existing L2 depth across quote ticks', () => {
+      const cryptoMgr = new OrderBookManager('BTC-USD');
+      cryptoMgr.applyDepth({
+        bids: [['95000', '0.125'], ['94990', '0.85']],
+        asks: [['95010', '0.075'], ['95020', '1.4']],
+      });
+      cryptoMgr.applyQuote({
+        symbol: 'BTC-USD',
+        bid: 95000,
+        ask: 95010,
+        bid_size: 0.125,
+        ask_size: 0.075,
+        last: 95005,
+        day_high: 96000,
+        day_low: 94000,
+        book_available: true,
+        source: 'coinbase',
+      });
+      const ob = cryptoMgr.getOrderBook();
+      expect(ob.bids).toHaveLength(2);
+      expect(ob.asks).toHaveLength(2);
+      expect(ob.bids[0]?.quantity).toBe('0.125');
+    });
+
+    it('keeps 6 decimal precision for sub-dollar 24h range stats', () => {
+      const dogeMgr = new OrderBookManager('DOGE-USD');
+      dogeMgr.applyQuote({
+        symbol: 'DOGE-USD',
+        bid: 0.3521,
+        ask: 0.3524,
+        bid_size: 2500,
+        ask_size: 1800,
+        last: 0.3522,
+        day_high: 0.361234,
+        day_low: 0.340123,
+        prev_close: 0.34,
+        book_available: true,
+      });
+      const m = dogeMgr.getMetrics();
+      expect(m.high24h).toBe('0.361234');
+      expect(m.low24h).toBe('0.340123');
+    });
+  });
 });
 
 

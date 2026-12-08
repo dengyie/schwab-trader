@@ -27,6 +27,7 @@ from app.engine.alpaca_broker import AlpacaPaperBroker
 from app.engine.base_broker import BaseBroker
 from app.engine.fx_service import FxService
 from app.engine.yahoo_feed import YahooQuoteFeed
+from app.engine.crypto_feed import CryptoFeedService
 from app.engine.multi_market_feed import MultiMarketFeed
 from app.engine.market_router import MarketRouterBroker
 from app.api.websocket_manager import WebSocketManager
@@ -126,7 +127,12 @@ intl_feed = YahooQuoteFeed(
     enabled=settings.intl_market_data_enabled,
     cache_dir=market_cache_dir,
 )
-feed = MultiMarketFeed(us_feed, intl_feed)
+crypto_feed = CryptoFeedService(
+    symbols=list(MARKETS.require("CRYPTO").catalog),
+    enabled=settings.intl_market_data_enabled,
+    cache_dir=market_cache_dir,
+)
+feed = MultiMarketFeed(us_feed, intl_feed, crypto_feed=crypto_feed)
 
 # 2. Broker / Execution Provider Factory
 ledger = PortfolioLedger(initial_capital=settings.initial_capital, fx=fx)
@@ -208,6 +214,12 @@ def on_feed_trade(trade: Trade) -> None:
     _schedule_coro(ws_manager.broadcast_trade(trade))
 
 
+def on_feed_depth(symbol: str, depth: dict) -> None:
+    if not ws_manager.has_subscribers():
+        return
+    _schedule_coro(ws_manager.broadcast_depth(symbol, depth))
+
+
 async def _broadcast_order_filled(trade: Trade, order: Order) -> None:
     try:
         p = await asyncio.to_thread(broker.get_portfolio)
@@ -242,6 +254,7 @@ def on_order_fill(trade: Trade, order: Order) -> None:
 feed.subscribe_quote(on_feed_quote)
 feed.subscribe_bar(on_feed_bar)
 feed.subscribe_trade(on_feed_trade)
+feed.subscribe_depth(on_feed_depth)
 broker.register_fill_listener(on_order_fill)
 
 
@@ -512,10 +525,16 @@ async def websocket_endpoint(websocket: WebSocket):
                 ws_manager.subscribe(websocket, sym)
                 # Keep the polling feed awake for this specific symbol.
                 feed.activate(sym)
-                # Send immediate latest quote (off the event loop)
+                # Send immediate latest quote, L2 book & recent trades (off the event loop)
                 q = await asyncio.to_thread(feed.get_latest_quote, sym)
                 if q:
                     await websocket.send_json({"type": "QUOTE_UPDATE", "data": q.model_dump(mode="json")})
+                depth = await asyncio.to_thread(feed.get_order_book, sym)
+                if depth:
+                    await websocket.send_json({"type": "DEPTH_UPDATE", "data": depth})
+                recent = await asyncio.to_thread(feed.get_recent_trades, sym)
+                for tr in reversed(recent[-20:]):
+                    await websocket.send_json({"type": "TRADE_UPDATE", "data": tr.model_dump(mode="json")})
 
             elif action == "UNSUBSCRIBE":
                 sym = _clean_symbol(msg.get("symbol"), msg.get("market"))

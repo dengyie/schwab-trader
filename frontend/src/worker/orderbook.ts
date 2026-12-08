@@ -135,6 +135,8 @@ export class OrderBookManager {
     last?: number;
     last_size?: number;
     volume?: number;
+    book_available?: boolean;
+    source?: string;
     /** Backend Quote keys: consolidated session range and reference close. */
     day_high?: number;
     day_low?: number;
@@ -158,21 +160,20 @@ export class OrderBookManager {
       return;
     }
 
-    this.state.bids.clear();
-    this.state.asks.clear();
-
-    // Price keys keep full precision: a fixed toFixed(2) collapsed
-    // sub-cent symbols (US <$1 tick 0.0001) into one cent bucket and the
-    // book mis-displayed (2026-11-16 review). The display layer owns
-    // formatting.
-    // (2026-11-23 review P3) 缺 size / size<=0 置 '0' 而不是伪造 1 手——
-    // 旧 Math.max(1, ...) 把"未知数量"硬编造成"1"，UI 上是一手不存在的
-    // 挂单。'0' 仍是合法 Decimal 入参（metrics 求和按 0 计），消费端把
-    // 0 显示为 '—'。
-    const bidSize = data.bid_size && data.bid_size > 0 ? String(Math.round(data.bid_size)) : '0';
-    const askSize = data.ask_size && data.ask_size > 0 ? String(Math.round(data.ask_size)) : '0';
-    this.state.bids.set(String(bid), bidSize);
-    this.state.asks.set(String(ask), askSize);
+    // Preserve multi-level L2 depth when a real L2 feed (e.g. Coinbase crypto)
+    // is driving bids/asks via applyDepth(), instead of flashing back to 1 level
+    // between DEPTH_UPDATE frames.
+    const hasDeepBook = this.state.bids.size > 1 || this.state.asks.size > 1;
+    if (!(hasDeepBook && data.book_available !== false)) {
+      this.state.bids.clear();
+      this.state.asks.clear();
+      const formatSize = (sz?: number) => {
+        if (!sz || sz <= 0) return '0';
+        return sz >= 1 ? String(Number(sz.toFixed(4))) : String(Number(sz.toFixed(6)));
+      };
+      this.state.bids.set(String(bid), formatSize(data.bid_size));
+      this.state.asks.set(String(ask), formatSize(data.ask_size));
+    }
 
     const mid = (bid + ask) / 2.0;
     this.state.lastPrice = last || mid;
@@ -191,11 +192,12 @@ export class OrderBookManager {
     // day range stays empty (rendered as "—") rather than being masked with
     // the last price, which would present it as the session high/low.
     const { volume, day_high: high, day_low: low, prev_close } = data;
+    const dec = refLast >= 100 ? 2 : refLast >= 1 ? 4 : 6;
     this.ticker24h = {
-      high24h: high ? high.toFixed(2) : '',
-      low24h: low ? low.toFixed(2) : '',
+      high24h: high ? high.toFixed(dec) : '',
+      low24h: low ? low.toFixed(dec) : '',
       vol24h: String(volume ?? 0),
-      priceChange24h: prev_close ? (refLast - prev_close).toFixed(2) : '0',
+      priceChange24h: prev_close ? (refLast - prev_close).toFixed(dec) : '0',
       priceChangePercent24h: prev_close
         ? (((refLast - prev_close) / prev_close) * 100).toFixed(2)
         : '0',

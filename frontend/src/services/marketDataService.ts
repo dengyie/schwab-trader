@@ -148,6 +148,56 @@ export async function fetchAllMarketsTickers(
   return results.flat().sort((a, b) => b.quoteVolume24h - a.quoteVolume24h);
 }
 
+export interface CryptoLeaderRow {
+  id: string;
+  symbol: string;
+  pair: string;
+  name: string;
+  rank: number;
+  price: number;
+  market_cap: number;
+  volume_24h: number;
+  high_24h: number;
+  low_24h: number;
+  change_24h_pct: number;
+  change_7d_pct: number;
+  sparkline_7d: number[];
+}
+
+export interface CryptoLeadersResponse {
+  updated_at: number;
+  leaders: CryptoLeaderRow[];
+  macro?: CryptoMacroMetrics | null;
+}
+
+let leadersCache: { fetchedAt: number; payload: CryptoLeadersResponse; etag?: string } | null = null;
+const LEADERS_CACHE_TTL = 60000;
+
+/** 获取按市值排名的主流加密资产榜单与 7 日走势（带 ETag 缓存）。 */
+export async function fetchCryptoLeaders(): Promise<CryptoLeadersResponse | null> {
+  const now = Date.now();
+  if (leadersCache && now - leadersCache.fetchedAt < LEADERS_CACHE_TTL) {
+    return leadersCache.payload;
+  }
+  try {
+    const headers: Record<string, string> = {};
+    if (leadersCache?.etag) headers['If-None-Match'] = leadersCache.etag;
+    const response = await apiFetch('/market/crypto/leaders', { headers });
+    if (response.status === 304 && leadersCache) {
+      leadersCache = { ...leadersCache, fetchedAt: now };
+      return leadersCache.payload;
+    }
+    if (!response.ok) throw response;
+    const payload: CryptoLeadersResponse = await response.json();
+    const etag = response.headers.get('etag') || undefined;
+    leadersCache = { fetchedAt: now, payload, etag };
+    return payload;
+  } catch (error) {
+    logError(handleApiError(error));
+    return leadersCache ? leadersCache.payload : null;
+  }
+}
+
 let indicesCache: { fetchedAt: number; payload: GlobalIndicesResponse; etag?: string } | null = null;
 const INDICES_CACHE_TTL = 15000;
 

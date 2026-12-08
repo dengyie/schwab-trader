@@ -1409,6 +1409,162 @@
   color: var(--color-error);
 }
 
+.macroMeterTrack {
+  display: flex;
+  width: 112px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--bg-tertiary);
+  overflow: hidden;
+  margin-top: 4px;
+}
+
+.macroMeterBtc {
+  height: 100%;
+  background: #f7931a;
+}
+
+.macroMeterEth {
+  height: 100%;
+  background: #627eea;
+}
+
+.macroMeterFng {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+
+.fngFear {
+  background: var(--color-error);
+}
+
+.fngNeutral {
+  background: var(--color-warning);
+}
+
+.fngGreed {
+  background: var(--color-success);
+}
+
+.cryptoLeadersCard {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.cryptoLeadersHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.cryptoLeadersTableWrap {
+  overflow-x: auto;
+}
+
+.cryptoLeadersTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--font-size-xs);
+}
+
+.cryptoLeadersTable th {
+  padding: var(--space-2) var(--space-2);
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-semibold);
+  color: var(--text-tertiary);
+  text-align: left;
+  border-bottom: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+
+.cryptoLeadersTable th.numericCol {
+  text-align: right;
+}
+
+.cryptoLeadersTable th.centerCol {
+  text-align: center;
+}
+
+.cryptoLeadersTable th.rightCol {
+  text-align: right;
+}
+
+.cryptoLeaderRow {
+  cursor: pointer;
+  transition: background var(--transition-fast);
+}
+
+.cryptoLeaderRow:hover {
+  background: var(--bg-tertiary);
+}
+
+.cryptoLeaderRow td {
+  padding: var(--space-2) var(--space-2);
+  border-bottom: 1px solid var(--border-light);
+  white-space: nowrap;
+}
+
+.cryptoLeaderRow:last-child td {
+  border-bottom: none;
+}
+
+.rankCell {
+  font-family: var(--font-mono);
+  color: var(--text-tertiary);
+  font-weight: var(--font-weight-semibold);
+  width: 28px;
+}
+
+.leaderCoinCell {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.leaderSymbol {
+  font-family: var(--font-mono);
+  font-weight: var(--font-weight-bold);
+  color: var(--text-primary);
+}
+
+.leaderName {
+  color: var(--text-tertiary);
+  font-size: var(--font-size-2xs);
+}
+
+.centerCell {
+  text-align: center;
+}
+
+.rightCell {
+  text-align: right;
+}
+
+.tradeBtnSmall {
+  padding: 3px 10px;
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-semibold);
+  color: var(--accent);
+  background: var(--accent-alpha);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+
+.tradeBtnSmall:hover {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+
 .marketGroupCard {
   background: var(--bg-secondary);
   border: 1px solid var(--border-subtle);

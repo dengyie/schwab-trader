@@ -161,4 +161,52 @@ describe('fetchGlobalIndices - conditional requests', () => {
     expect(parseSymbol('SPY')).toEqual({ base: 'SPY', quote: 'USD' });
     expect(formatPrice(0.004521)).toBe('0.004521');
   });
+
+  it('fetches crypto leaders and revalidates with If-None-Match on 304', async () => {
+    const { fetchCryptoLeaders } = await import('../services/marketDataService');
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: (k: string) => (k.toLowerCase() === 'etag' ? 'W/"leaders-1"' : null) },
+      json: async () => ({
+        updated_at: 1731300000000,
+        leaders: [
+          {
+            id: 'bitcoin',
+            symbol: 'BTC',
+            pair: 'BTC-USD',
+            name: 'Bitcoin',
+            rank: 1,
+            price: 95000,
+            market_cap: 1_880_000_000_000,
+            volume_24h: 45_000_000_000,
+            high_24h: 96000,
+            low_24h: 93000,
+            change_24h_pct: 2.1,
+            change_7d_pct: 8.4,
+            sparkline_7d: [90000, 92000, 95000],
+          },
+        ],
+        macro: null,
+      }),
+    });
+
+    const first = await fetchCryptoLeaders();
+    expect(first?.leaders[0]?.pair).toBe('BTC-USD');
+
+    vi.setSystemTime(Date.now() + 70_000);
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 304,
+      headers: { get: () => null },
+      json: async () => null,
+    });
+
+    const second = await fetchCryptoLeaders();
+    expect(second?.leaders[0]?.price).toBe(95000);
+    const callIdx = fetchMock.mock.calls.length - 1;
+    expect((fetchMock.mock.calls[callIdx]?.[1] as RequestInit).headers).toEqual({
+      'If-None-Match': 'W/"leaders-1"',
+    });
+  });
 });

@@ -237,6 +237,15 @@ export function OrderEntry({ priceFromOrderBook, sideFromOrderBook, compact: _co
     return 0;
   }, [side, type, price, quoteBalance, baseBalance, metrics, isForeignMarket, quoteAsset, balances, buyingPower]);
 
+  const updateQuantityFromUsd = useCallback((usdAmount: number) => {
+    const refPrice = type === 'limit' && price ? parseFloat(price) : parseFloat(metrics?.mid || '0');
+    if (!(refPrice > 0)) return;
+    const raw = usdAmount / refPrice;
+    const dec = raw >= 10 ? 3 : raw >= 0.1 ? 4 : 6;
+    const stepped = Number(raw.toFixed(dec));
+    if (stepped > 0) setQuantity(String(stepped));
+  }, [type, price, metrics]);
+
   const updateQuantityFromPercent = useCallback((pct: number) => {
     const max = getMaxQuantity();
     if (max > 0) {
@@ -858,6 +867,20 @@ export function OrderEntry({ priceFromOrderBook, sideFromOrderBook, compact: _co
               ))}
             </div>
           </div>
+          {supportsFractional && (
+            <div className={styles.percentButtons} style={{ marginTop: '6px' }}>
+              {[100, 500, 1000, 5000].map((usdVal) => (
+                <button
+                  key={usdVal}
+                  type="button"
+                  className={styles.percentBtn}
+                  onClick={() => updateQuantityFromUsd(usdVal)}
+                >
+                  ${usdVal >= 1000 ? `${usdVal / 1000}K` : usdVal}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* TP/SL Compact */}
