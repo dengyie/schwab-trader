@@ -65,7 +65,28 @@ class TestResolveSymbol:
         from app.core.markets import is_supported_symbol
 
         assert is_supported_symbol("0700.HK")
+        assert is_supported_symbol("BTC-USD")
         assert not is_supported_symbol("../../etc")
+
+    def test_crypto_pair_resolution(self):
+        for raw, expected in (
+            ("BTC-USD", "BTC-USD"),
+            ("btc/usd", "BTC-USD"),
+            ("ETH-USDT", "ETH-USDT"),
+            ("1INCH-USD", "1INCH-USD"),
+        ):
+            ref = resolve_symbol(raw)
+            assert ref is not None and ref.symbol == expected
+            assert ref.market.code == "CRYPTO"
+
+        # US class shares and bare ETFs must not be hijacked by CRYPTO rules.
+        brk = resolve_symbol("BRK-B")
+        assert brk is not None and brk.market.code == "US"
+        btc_etf = resolve_symbol("BTC")
+        assert btc_etf is not None and btc_etf.market.code == "US"
+        # Explicit CRYPTO market hint resolves bare symbols to -USD spot pairs.
+        btc_spot = resolve_symbol("BTC", "CRYPTO")
+        assert btc_spot is not None and btc_spot.symbol == "BTC-USD" and btc_spot.market.code == "CRYPTO"
 
 
 class TestMarketClock:
@@ -108,6 +129,17 @@ class TestMarketClock:
         clock = market_clock(MARKETS.require("JP"), utc("2026-11-07T02:00:00"))  # Sat 11:00 JST
         assert clock["is_open"] is False
         assert clock["next_open"].startswith("2026-11-09")
+
+    def test_crypto_is_24_7_open(self):
+        crypto = MARKETS.require("CRYPTO")
+        for iso in ("2026-11-07T02:00:00", "2026-11-08T23:59:00", "2026-11-06T00:00:00"):
+            clock = market_clock(crypto, utc(iso))
+            assert clock["is_open"] is True
+            assert clock["is_24_7"] is True
+            assert clock["session"] == "open"
+            assert clock["next_open"] is None
+            assert clock["next_close"] is None
+            assert is_market_open(crypto, utc(iso)) is True
 
     def test_next_open_never_in_past(self):
         for code in ("US", "HK", "JP", "CN"):
@@ -224,6 +256,16 @@ class TestOrderRules:
 
     def test_stop_uses_stop_price_not_price(self):
         validate_order(MARKETS.require("US"), "SPY", "BUY", "STOP", 10, stop_price=200)
+
+    def test_crypto_fractional_quantity(self):
+        crypto = MARKETS.require("CRYPTO")
+        validate_order(crypto, "BTC-USD", "BUY", "LIMIT", 0.015, price=95000.0)
+        validate_order(crypto, "DOGE-USD", "BUY", "LIMIT", 125.5, price=0.3525)
+        with pytest.raises(ValueError, match="minimum order quantity"):
+            validate_order(crypto, "BTC-USD", "BUY", "MARKET", 1e-10)
+        # Equities must still reject fractional quantities.
+        with pytest.raises(ValueError, match="whole number"):
+            validate_order(MARKETS.require("US"), "SPY", "BUY", "MARKET", 0.5)
 
     def test_market_ok_without_price(self):
         validate_order(MARKETS.require("US"), "SPY", "BUY", "MARKET", 10)

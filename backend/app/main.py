@@ -415,7 +415,7 @@ async def _send_portfolio_snapshot(websocket: WebSocket) -> None:
                         "currency": pos.currency,
                     }
                     for sym, pos in p.positions.items()
-                    if pos.quantity > 0
+                    if pos.quantity > 1e-8
                 }
             }
         })

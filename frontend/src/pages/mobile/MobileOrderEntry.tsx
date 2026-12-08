@@ -41,11 +41,12 @@ export function MobileOrderEntry({
   const createOrder = useTradingStore((state) => state.createOrder);
 
   const symbol = orderBook?.symbol ?? 'SPY';
-  const baseAsset = symbol.replace('/USD', '').replace('USDT', '');
-  // 币种随标的市场变化：港股 HKD、日股 JPY、A 股 CNY。
+  const baseAsset = symbol.replace(/-(USD|USDT|USDC|BTC|ETH)$/i, '').replace(/\/(USD|USDT|USDC)$/i, '').replace(/USDT$/i, '');
+  // 币种随标的市场变化：港股 HKD、日股 JPY、A 股 CNY、加密 USD。
   const market = marketCodeOfSymbol(symbol, useMarketsStore.getState().markets);
   const quoteAsset = useMarketsStore.getState().currencyOf(symbol);
-  const isForeignMarket = market !== 'US';
+  const isForeignMarket = market !== 'US' && market !== 'CRYPTO';
+  const supportsFractional = useMarketsStore.getState().supportsFractionalFor(symbol);
   const lotSize = Math.max(1, useMarketsStore.getState().lotSizeFor(symbol));
   const baseBalance = balances.find(b => b.asset === baseAsset);
   const quoteBalance = balances.find(b => b.asset === quoteAsset) || balances.find(b => b.asset === 'USD');
@@ -123,8 +124,8 @@ export function MobileOrderEntry({
       toast.warning(t.orderEntry?.invalidAmount || 'Invalid amount');
       return;
     }
-    // 非美股按整手交易，数量必须是每手股数的整数倍。
-    if (lotSize > 1) {
+    // 非美股且非小数市场按整手交易，数量必须是每手股数的整数倍。
+    if (!supportsFractional && lotSize > 1) {
       const q = parseFloat(quantity);
       if (Math.abs(q / lotSize - Math.round(q / lotSize)) > 1e-9) {
         toast.warning(t.orderEntry?.lotError || `Quantity must be a multiple of ${lotSize}`);

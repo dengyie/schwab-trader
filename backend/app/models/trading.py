@@ -83,7 +83,7 @@ class Trade(BaseModel):
     symbol: str
     side: OrderSide
     price: float
-    quantity: int
+    quantity: float
     commission: float = 0.0
     timestamp: datetime = Field(default_factory=utc_now)
     market: str = "US"
@@ -97,14 +97,14 @@ class Order(BaseModel):
     symbol: str
     side: OrderSide
     order_type: OrderType
-    quantity: int
+    quantity: float
     market: str = "US"
     currency: str = "USD"
     price: Optional[float] = None
     stop_price: Optional[float] = None
     time_in_force: TimeInForce = TimeInForce.DAY
     status: OrderStatus = OrderStatus.PENDING
-    filled_quantity: int = 0
+    filled_quantity: float = 0.0
     filled_avg_price: float = 0.0
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
@@ -120,7 +120,7 @@ class Order(BaseModel):
 
 class Position(BaseModel):
     symbol: str
-    quantity: int = 0
+    quantity: float = 0.0
     avg_cost: float = 0.0
     current_price: float = 0.0
     realized_pnl: float = 0.0
@@ -144,13 +144,13 @@ class Position(BaseModel):
 
     @property
     def unrealized_pnl(self) -> float:
-        if self.quantity == 0:
+        if abs(self.quantity) <= 1e-10:
             return 0.0
         return round((self.current_price - self.avg_cost) * self.quantity, 2)
 
     @property
     def unrealized_pnl_pct(self) -> float:
-        if self.quantity == 0 or self.avg_cost == 0:
+        if abs(self.quantity) <= 1e-10 or self.avg_cost == 0:
             return 0.0
         return round(((self.current_price - self.avg_cost) / self.avg_cost) * 100.0, 2)
 
@@ -162,7 +162,7 @@ class Position(BaseModel):
         if self.currency == "USD":
             return self.unrealized_pnl
         rate = usd_per_unit
-        if self.quantity == 0:
+        if abs(self.quantity) <= 1e-10:
             return 0.0
         return round(self.market_value * rate - self.cost_basis_usd, 2)
 

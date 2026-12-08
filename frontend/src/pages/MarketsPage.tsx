@@ -350,6 +350,7 @@ export function MarketsPage() {
               { id: 'HK', label: 'HK' },
               { id: 'JP', label: 'JP' },
               { id: 'CN', label: 'A-share' },
+              { id: 'CRYPTO', label: 'Crypto' },
             ].map(tab => (
               <button
                 key={tab.id}

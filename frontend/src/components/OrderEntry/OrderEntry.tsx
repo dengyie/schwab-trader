@@ -115,15 +115,19 @@ export function OrderEntry({ priceFromOrderBook, sideFromOrderBook, compact: _co
 
   const selectedSymbol = useWatchlistStore(selectSelectedSymbol);
   const symbol = selectedSymbol || orderBookSymbol || 'SPY';
-  const baseAsset = symbol.replace('/USD', '').replace('USDT', '');
+  const baseAsset = symbol.replace(/-(USD|USDT|USDC|BTC|ETH)$/i, '').replace(/\/(USD|USDT|USDC)$/i, '').replace(/USDT$/i, '');
 
-  // 多市场：币种、每手、最小跳动、涨跌停、交易时段全部来自市场注册表。
+  // 多市场：币种、每手、小数份额、最小跳动、涨跌停、交易时段全部来自市场注册表。
   const markets = useMarketsStore((s) => s.markets);
   const market = marketCodeOfSymbol(symbol, markets);
   const marketDef = markets.find((m) => m.code === market);
   const quoteAsset = marketDef?.currency || 'USD';
-  const isForeignMarket = market !== 'US';
+  const isForeignMarket = market !== 'US' && market !== 'CRYPTO';
+  const supportsFractional = marketDef?.supports_fractional ?? (market === 'CRYPTO');
   const lotSize = Math.max(1, marketDef?.lot_size ?? (isForeignMarket ? 100 : 1));
+  const qtyStep = supportsFractional
+    ? (parseFloat(metrics?.mid || '0') >= 1000 ? 0.01 : parseFloat(metrics?.mid || '0') >= 10 ? 0.1 : 1)
+    : lotSize;
   const priceDecimals = marketDef?.decimals ?? 2;
   const baseBalance = balances.find(b => b.asset === baseAsset);
   const quoteBalance = balances.find(b => b.asset === quoteAsset);
@@ -154,9 +158,9 @@ export function OrderEntry({ priceFromOrderBook, sideFromOrderBook, compact: _co
     return p < priceBand.low - 1e-9 || p > priceBand.high + 1e-9;
   };
 
-  // 数量必须是整手。
+  // 数量必须是整手（支持小数份额的加密货币除外）。
   const quantityNotLot = (value: string): boolean => {
-    if (lotSize <= 1 || !value) return false;
+    if (supportsFractional || lotSize <= 1 || !value) return false;
     const q = parseFloat(value);
     if (!(q > 0)) return false;
     return Math.abs(q / lotSize - Math.round(q / lotSize)) > 1e-9;
@@ -236,12 +240,18 @@ export function OrderEntry({ priceFromOrderBook, sideFromOrderBook, compact: _co
   const updateQuantityFromPercent = useCallback((pct: number) => {
     const max = getMaxQuantity();
     if (max > 0) {
-      // 整手向下取整：港股/日股/A 股买入必须是每手股数的整数倍。
       const raw = (max * pct) / 100;
-      const stepped = lotSize > 1 ? Math.floor(raw / lotSize) * lotSize : raw;
-      if (stepped > 0) setQuantity(String(stepped));
+      if (supportsFractional) {
+        const dec = raw >= 10 ? 3 : raw >= 0.1 ? 4 : 6;
+        const stepped = Number(raw.toFixed(dec));
+        if (stepped > 0) setQuantity(String(stepped));
+      } else {
+        // 整手向下取整：港股/日股/A 股买入必须是每手股数的整数倍。
+        const stepped = Math.floor(raw / lotSize) * lotSize;
+        if (stepped > 0) setQuantity(String(stepped));
+      }
     }
-  }, [getMaxQuantity, lotSize]);
+  }, [getMaxQuantity, lotSize, supportsFractional]);
 
   useEffect(() => {
     const max = getMaxQuantity();
@@ -262,7 +272,8 @@ export function OrderEntry({ priceFromOrderBook, sideFromOrderBook, compact: _co
       const p = parseFloat(price);
       if (!isNaN(p)) {
         const step = tickFor(p);
-        setPrice(roundToTick(p + step, step).toFixed(priceDecimals));
+        const dec = Math.max(priceDecimals, (String(step).split('.')[1] || '').length);
+        setPrice(roundToTick(p + step, step).toFixed(dec));
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -273,7 +284,8 @@ export function OrderEntry({ priceFromOrderBook, sideFromOrderBook, compact: _co
       const p = parseFloat(price);
       if (!isNaN(p)) {
         const step = tickFor(p);
-        setPrice(roundToTick(Math.max(0, p - step), step).toFixed(priceDecimals));
+        const dec = Math.max(priceDecimals, (String(step).split('.')[1] || '').length);
+        setPrice(roundToTick(Math.max(0, p - step), step).toFixed(dec));
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -820,9 +832,15 @@ export function OrderEntry({ priceFromOrderBook, sideFromOrderBook, compact: _co
             {lotSize > 1 && <span className={styles.lotHint}> · {lotSize} {t.orderEntry.perLot || 'per lot'}</span>}
           </label>
           <div className={styles.inputWrapper}>
-            <button type="button" className={styles.stepBtn} onClick={() => setQuantity((q) => String(Math.max(0, (parseFloat(q) || 0) - lotSize)))}><Icon name="minus" size="xs" /></button>
-            <input ref={quantityInputRef} type="text" inputMode="decimal" className={`input ${styles.input}`} value={quantity} onChange={(e) => setQuantity(e.target.value)} onFocus={handleInputFocus('quantity')} onBlur={handleInputBlur} placeholder={lotSize > 1 ? String(lotSize) : '0.00'} style={{ paddingRight: '48px' }} />
-            <button type="button" className={styles.stepBtn} onClick={() => setQuantity((q) => String((parseFloat(q) || 0) + lotSize))}><Icon name="plus" size="xs" /></button>
+            <button type="button" className={styles.stepBtn} onClick={() => setQuantity((q) => {
+              const next = Math.max(0, (parseFloat(q) || 0) - qtyStep);
+              return String(supportsFractional ? Number(next.toFixed(6)) : next);
+            })}><Icon name="minus" size="xs" /></button>
+            <input ref={quantityInputRef} type="text" inputMode="decimal" className={`input ${styles.input}`} value={quantity} onChange={(e) => setQuantity(e.target.value)} onFocus={handleInputFocus('quantity')} onBlur={handleInputBlur} placeholder={lotSize > 1 ? String(lotSize) : supportsFractional ? '0.01' : '0.00'} style={{ paddingRight: '48px' }} />
+            <button type="button" className={styles.stepBtn} onClick={() => setQuantity((q) => {
+              const next = (parseFloat(q) || 0) + qtyStep;
+              return String(supportsFractional ? Number(next.toFixed(6)) : next);
+            })}><Icon name="plus" size="xs" /></button>
             <span className={styles.inputSuffix} style={{ right: '8px' }}>{baseAsset}</span>
           </div>
           {quantityNotLot(quantity) && (

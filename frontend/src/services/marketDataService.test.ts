@@ -153,4 +153,12 @@ describe('fetchGlobalIndices - conditional requests', () => {
     const [, init] = fetchMock.mock.calls[1];
     expect((init as RequestInit).headers).toEqual({ 'If-None-Match': 'W/"indices-e1"' });
   });
+
+  it('parses crypto pair symbols cleanly', async () => {
+    const { parseSymbol, formatPrice } = await import('../services/marketDataService');
+    expect(parseSymbol('BTC-USD')).toEqual({ base: 'BTC', quote: 'USD' });
+    expect(parseSymbol('sol/usdt')).toEqual({ base: 'SOL', quote: 'USDT' });
+    expect(parseSymbol('SPY')).toEqual({ base: 'SPY', quote: 'USD' });
+    expect(formatPrice(0.004521)).toBe('0.004521');
+  });
 });

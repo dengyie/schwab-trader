@@ -38,6 +38,9 @@ describe('marketCodeOfSymbol', () => {
     expect(marketCodeOfSymbol('7203.T', MARKETS)).toBe('JP');
     expect(marketCodeOfSymbol('600519.SS', MARKETS)).toBe('CN');
     expect(marketCodeOfSymbol('000001.SZ', MARKETS)).toBe('CN');
+    expect(marketCodeOfSymbol('BTC-USD', MARKETS)).toBe('CRYPTO');
+    expect(marketCodeOfSymbol('eth/usd', MARKETS)).toBe('CRYPTO');
+    expect(marketCodeOfSymbol('BRK-B', MARKETS)).toBe('US');
   });
 
   it('folds .SH onto the China market', () => {
@@ -77,6 +80,13 @@ describe('tickSizeForPrice', () => {
 
   it('uses one cent for A shares', () => {
     expect(tickSizeForPrice('CN', 1453)).toBe(0.01);
+  });
+
+  it('uses multi-tier ticks for CRYPTO spot', () => {
+    expect(tickSizeForPrice('CRYPTO', 95000)).toBe(0.01);
+    expect(tickSizeForPrice('CRYPTO', 2.4)).toBe(0.001);
+    expect(tickSizeForPrice('CRYPTO', 0.35)).toBe(0.0001);
+    expect(tickSizeForPrice('CRYPTO', 0.005)).toBe(0.000001);
   });
 });
 
@@ -140,5 +150,12 @@ describe('roundToTick', () => {
     expect(roundToTick(419.9, 0.2)).toBe(420);
     expect(roundToTick(3337.4, 5)).toBe(3335);
     expect(roundToTick(1453.004, 0.01)).toBe(1453);
+  });
+
+  it('supports fractional flag on CRYPTO fallback without markets loaded', async () => {
+    const { useMarketsStore } = await import('../store/marketsStore');
+    useMarketsStore.getState().reset();
+    expect(useMarketsStore.getState().supportsFractionalFor('BTC-USD')).toBe(true);
+    expect(useMarketsStore.getState().supportsFractionalFor('SPY')).toBe(false);
   });
 });

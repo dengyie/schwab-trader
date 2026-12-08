@@ -26,6 +26,7 @@ from app.core.markets import (
     is_market_open,
     market_of,
     resolve_symbol,
+    tick_decimals,
     tick_size_for,
     validate_order,
 )
@@ -299,7 +300,7 @@ class VirtualMatchingEngine(BaseBroker):
         symbol: str,
         side: OrderSide,
         order_type: OrderType,
-        quantity: int,
+        quantity: float,
         price: Optional[float] = None,
         stop_price: Optional[float] = None,
         trail_value: Optional[float] = None,
@@ -330,6 +331,12 @@ class VirtualMatchingEngine(BaseBroker):
                 position=self.ledger.get_position(canonical),
             )
 
+            norm_qty: float = (
+                round(float(quantity), market.qty_decimals or 8)
+                if market.supports_fractional
+                else int(round(float(quantity)))
+            )
+
             # A market order depends on a live session: it would otherwise fill
             # against the previous close as soon as a quote arrived.
             if (
@@ -348,7 +355,7 @@ class VirtualMatchingEngine(BaseBroker):
                 symbol=canonical,
                 side=side,
                 order_type=order_type,
-                quantity=quantity,
+                quantity=norm_qty,
                 price=price,
                 stop_price=stop_price,
                 status=OrderStatus.PENDING,
@@ -483,8 +490,11 @@ class VirtualMatchingEngine(BaseBroker):
 
         if fill_price is not None and fill_price > 0:
             if tick > 0:
-                fill_price = round(round(fill_price / tick) * tick, 6)
-            trade_qty = order.quantity - order.filled_quantity
+                prec = max(6, tick_decimals(tick) + 2)
+                fill_price = round(round(fill_price / tick) * tick, prec)
+            trade_qty = round(order.quantity - order.filled_quantity, 8)
+            if trade_qty <= 1e-9:
+                return None
             trade = Trade(
                 trade_id=f"trd_{uuid.uuid4().hex[:12]}",
                 order_id=order.order_id,
@@ -501,7 +511,7 @@ class VirtualMatchingEngine(BaseBroker):
 
             success = self.ledger.apply_trade(trade)
             if success:
-                order.filled_quantity += trade_qty
+                order.filled_quantity = round(order.filled_quantity + trade_qty, 8)
                 order.filled_avg_price = fill_price
                 order.status = OrderStatus.FILLED
                 order.filled_at = order.filled_at or utc_now()

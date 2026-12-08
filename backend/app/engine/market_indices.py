@@ -15,6 +15,8 @@ from concurrent.futures import ThreadPoolExecutor, wait as wait_futures
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
+import httpx
+
 from app.adapters.yahoo_adapter import YahooFinanceAdapter
 from app.core.config import settings
 from app.core.markets import MARKETS, is_market_open, market_clock
@@ -32,8 +34,8 @@ class IndexDef:
     proxy_symbol: str
 
 
-# Curated major benchmarks across all four supported markets.
-# ``proxy_symbol`` is a liquid tradable ETF/instrument in the terminal so
+# Curated major benchmarks across all supported markets (US / HK / JP / CN / CRYPTO).
+# ``proxy_symbol`` is a liquid tradable instrument in the terminal so
 # clicking an index card can jump directly into /trade.
 GLOBAL_INDICES: Tuple[IndexDef, ...] = (
     IndexDef("^GSPC", "US", "USD", "S&P 500", "标普 500", "SPY"),
@@ -44,22 +46,35 @@ GLOBAL_INDICES: Tuple[IndexDef, ...] = (
     IndexDef("000001.SS", "CN", "CNY", "SSE Composite", "上证指数", "510300.SS"),
     IndexDef("399001.SZ", "CN", "CNY", "SZSE Component", "深证成指", "159915.SZ"),
     IndexDef("000300.SS", "CN", "CNY", "CSI 300", "沪深 300", "510300.SS"),
+    IndexDef("BTC-USD", "CRYPTO", "USD", "Bitcoin", "比特币", "BTC-USD"),
+    IndexDef("ETH-USD", "CRYPTO", "USD", "Ethereum", "以太坊", "ETH-USD"),
+    IndexDef("SOL-USD", "CRYPTO", "USD", "Solana", "Solana", "SOL-USD"),
+    IndexDef("BNB-USD", "CRYPTO", "USD", "BNB", "币安币", "BNB-USD"),
 )
 
 _QUOTE_TTL_OPEN = 60.0
 _QUOTE_TTL_CLOSED = 300.0
 _SPARKLINE_TTL = 600.0
+_CRYPTO_MACRO_TTL = 300.0
 _SPARKLINE_POINTS = 24
-_FETCH_WORKERS = 4
+_FETCH_WORKERS = 6
+
+_COINGECKO_GLOBAL_URL = "https://api.coingecko.com/api/v3/global"
+_FEAR_GREED_URL = "https://api.alternative.me/fng/?limit=1"
 
 _cache_lock = threading.Lock()
 _quote_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _sparkline_cache: Dict[str, Tuple[float, List[float]]] = {}
+_crypto_macro_cache: Optional[Tuple[float, Dict[str, Any]]] = None
 _refresh_lock = threading.Lock()
+_macro_refresh_lock = threading.Lock()
 
 
-def _any_market_open() -> bool:
-    return any(is_market_open(m) for m in MARKETS.all())
+def _ttl_for(market_code: str) -> float:
+    m = MARKETS.get(market_code)
+    if m is not None and is_market_open(m):
+        return _QUOTE_TTL_OPEN
+    return _QUOTE_TTL_CLOSED
 
 
 def _fetch_one_index(idx: IndexDef, now: float) -> Tuple[Optional[Dict[str, Any]], Optional[List[float]]]:
@@ -102,15 +117,87 @@ def _fetch_one_index(idx: IndexDef, now: float) -> Tuple[Optional[Dict[str, Any]
     return quote_data, sparkline
 
 
+def _fetch_crypto_macro_raw() -> Optional[Dict[str, Any]]:
+    """Fetch total crypto market cap, BTC/ETH dominance, 24h volume & Fear/Greed."""
+    out: Dict[str, Any] = {}
+    headers = {"User-Agent": "Mozilla/5.0"}
+    try:
+        with httpx.Client(headers=headers, timeout=4.0) as client:
+            try:
+                cg = client.get(_COINGECKO_GLOBAL_URL)
+                if cg.status_code == 200:
+                    data = (cg.json() or {}).get("data") or {}
+                    mcap_usd = (data.get("total_market_cap") or {}).get("usd")
+                    vol_usd = (data.get("total_volume") or {}).get("usd")
+                    dom = data.get("market_cap_percentage") or {}
+                    chg_pct = data.get("market_cap_change_percentage_24h_usd")
+                    if isinstance(mcap_usd, (int, float)) and mcap_usd > 0:
+                        out["total_market_cap_usd"] = round(float(mcap_usd), 2)
+                    if isinstance(vol_usd, (int, float)) and vol_usd >= 0:
+                        out["total_volume_24h_usd"] = round(float(vol_usd), 2)
+                    if isinstance(dom.get("btc"), (int, float)):
+                        out["btc_dominance"] = round(float(dom["btc"]), 2)
+                    if isinstance(dom.get("eth"), (int, float)):
+                        out["eth_dominance"] = round(float(dom["eth"]), 2)
+                    if isinstance(chg_pct, (int, float)):
+                        out["market_cap_change_24h_pct"] = round(float(chg_pct), 2)
+                    if isinstance(data.get("active_cryptocurrencies"), int):
+                        out["active_cryptocurrencies"] = data["active_cryptocurrencies"]
+            except Exception as exc:
+                logger.debug("CoinGecko global macro fetch skipped: %s", exc)
+
+            try:
+                fg = client.get(_FEAR_GREED_URL)
+                if fg.status_code == 200:
+                    rows = (fg.json() or {}).get("data") or []
+                    if rows and isinstance(rows[0], dict):
+                        val_raw = rows[0].get("value")
+                        cls_raw = rows[0].get("value_classification")
+                        if val_raw is not None:
+                            out["fear_greed_value"] = int(val_raw)
+                        if cls_raw:
+                            out["fear_greed_label"] = str(cls_raw)
+            except Exception as exc:
+                logger.debug("Fear & Greed fetch skipped: %s", exc)
+    except Exception as exc:
+        logger.debug("Crypto macro client failed: %s", exc)
+    return out or None
+
+
+def _get_crypto_macro(now: float) -> Optional[Dict[str, Any]]:
+    global _crypto_macro_cache
+    with _cache_lock:
+        hit = _crypto_macro_cache
+    if hit is not None and (now - hit[0] < _CRYPTO_MACRO_TTL):
+        return dict(hit[1])
+    if not settings.intl_market_data_enabled:
+        return dict(hit[1]) if hit is not None else None
+
+    with _macro_refresh_lock:
+        with _cache_lock:
+            hit = _crypto_macro_cache
+        if hit is not None and (time.time() - hit[0] < _CRYPTO_MACRO_TTL):
+            return dict(hit[1])
+        fresh = _fetch_crypto_macro_raw()
+        ts = time.time()
+        with _cache_lock:
+            if fresh:
+                # Merge over stale fields if one of the two upstreams failed transiently
+                merged = dict(_crypto_macro_cache[1]) if _crypto_macro_cache else {}
+                merged.update(fresh)
+                _crypto_macro_cache = (ts, merged)
+                return dict(merged)
+            return dict(_crypto_macro_cache[1]) if _crypto_macro_cache else None
+
+
 def _refresh_stale_indices(stale_defs: List[IndexDef], now: float) -> None:
     if not stale_defs:
         return
     with _refresh_lock:
         with _cache_lock:
-            ttl = _QUOTE_TTL_OPEN if _any_market_open() else _QUOTE_TTL_CLOSED
             still_stale = [
                 idx for idx in stale_defs
-                if idx.symbol not in _quote_cache or (now - _quote_cache[idx.symbol][0] >= ttl)
+                if idx.symbol not in _quote_cache or (now - _quote_cache[idx.symbol][0] >= _ttl_for(idx.market))
             ]
         if not still_stale:
             return
@@ -142,16 +229,37 @@ def _refresh_stale_indices(stale_defs: List[IndexDef], now: float) -> None:
 def get_global_indices(feed: Any = None) -> Dict[str, Any]:
     """Return all curated global indices grouped cleanly with market clocks."""
     now = time.time()
-    ttl = _QUOTE_TTL_OPEN if _any_market_open() else _QUOTE_TTL_CLOSED
+
+    macro_future = None
+    macro_pool = None
+    if settings.intl_market_data_enabled:
+        # Refresh crypto macro concurrently when stale so cold-start latency doesn't stack.
+        with _cache_lock:
+            macro_stale = _crypto_macro_cache is None or (now - _crypto_macro_cache[0] >= _CRYPTO_MACRO_TTL)
+        if macro_stale:
+            macro_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="crypto-macro")
+            macro_future = macro_pool.submit(_get_crypto_macro, now)
 
     if settings.intl_market_data_enabled:
         with _cache_lock:
             stale = [
                 idx for idx in GLOBAL_INDICES
-                if idx.symbol not in _quote_cache or (now - _quote_cache[idx.symbol][0] >= ttl)
+                if idx.symbol not in _quote_cache or (now - _quote_cache[idx.symbol][0] >= _ttl_for(idx.market))
             ]
         if stale:
             _refresh_stale_indices(stale, now)
+
+    if macro_future is not None:
+        try:
+            crypto_macro = macro_future.result(timeout=4.5)
+        except Exception:
+            with _cache_lock:
+                crypto_macro = dict(_crypto_macro_cache[1]) if _crypto_macro_cache else None
+        finally:
+            if macro_pool is not None:
+                macro_pool.shutdown(wait=False, cancel_futures=True)
+    else:
+        crypto_macro = _get_crypto_macro(now)
 
     indices_out: List[Dict[str, Any]] = []
     with _cache_lock:
@@ -161,10 +269,10 @@ def get_global_indices(feed: Any = None) -> Dict[str, Any]:
             q_data = dict(q_hit[1]) if q_hit else None
             sparkline = list(sp_hit[1]) if sp_hit else []
 
-            # In offline simulation mode (no Yahoo access), derive US benchmark
-            # readings from the active simulation feed's proxy ETFs when present
+            # In offline simulation mode (no Yahoo access), derive benchmark
+            # readings from the active simulation feed's proxy instruments when present
             # so local dev remains informative without inventing numbers.
-            if q_data is None and not settings.intl_market_data_enabled and feed is not None and idx.market == "US":
+            if q_data is None and not settings.intl_market_data_enabled and feed is not None and idx.market in ("US", "CRYPTO"):
                 proxy_q = feed.get_latest_quote(idx.proxy_symbol) if hasattr(feed, "get_latest_quote") else None
                 if proxy_q and getattr(proxy_q, "last", 0) > 0:
                     prev = float(proxy_q.prev_close or proxy_q.last)
@@ -201,11 +309,14 @@ def get_global_indices(feed: Any = None) -> Dict[str, Any]:
         "updated_at": int(now * 1000),
         "clocks": clocks,
         "indices": indices_out,
+        "crypto_macro": crypto_macro,
     }
 
 
 def clear_indices_cache() -> None:
     """Reset in-memory index caches (used by tests)."""
+    global _crypto_macro_cache
     with _cache_lock:
         _quote_cache.clear()
         _sparkline_cache.clear()
+        _crypto_macro_cache = None

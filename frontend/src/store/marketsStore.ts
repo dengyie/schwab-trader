@@ -19,7 +19,9 @@ const SUFFIX_MARKET: Record<string, MarketCode> = {
   '.SZ': 'CN',
 };
 
-export const MARKET_CODES: MarketCode[] = ['US', 'HK', 'JP', 'CN'];
+const CRYPTO_QUOTE_SUFFIXES = ['-USD', '-USDT', '-USDC', '/USD', '/USDT', '/USDC'];
+
+export const MARKET_CODES: MarketCode[] = ['US', 'HK', 'JP', 'CN', 'CRYPTO'];
 
 interface TickTier {
   /** 上界（不含）：price < max 时取该档 tick。 */
@@ -56,12 +58,20 @@ const JP_TICK_TIERS: TickTier[] = [
   { max: 3000000.0, tick: 100.0 },
   { max: Infinity, tick: 1000.0 },
 ];
+// 加密货币最小跳动单位分档（USD）：覆盖高价 BTC 与低价山寨币。
+const CRYPTO_TICK_TIERS: TickTier[] = [
+  { max: 0.01, tick: 0.000001 },
+  { max: 1.0, tick: 0.0001 },
+  { max: 100.0, tick: 0.001 },
+  { max: Infinity, tick: 0.01 },
+];
 
 const DEFAULT_CURRENCY: Record<MarketCode, string> = {
   US: 'USD',
   HK: 'HKD',
   JP: 'JPY',
   CN: 'CNY',
+  CRYPTO: 'USD',
 };
 
 function tierTick(tiers: TickTier[], price: number): number {
@@ -72,7 +82,10 @@ function tierTick(tiers: TickTier[], price: number): number {
 
 /** 从符号解析市场代码；无法识别时回退到 US。 */
 export function marketCodeOfSymbol(symbol: string, markets: MarketDef[]): MarketCode {
-  const upper = (symbol || '').toUpperCase();
+  const upper = (symbol || '').toUpperCase().trim();
+  if (CRYPTO_QUOTE_SUFFIXES.some((s) => upper.endsWith(s))) {
+    return 'CRYPTO';
+  }
   for (const code of MARKET_CODES) {
     const def = markets.find((m) => m.code === code);
     if (def?.suffix && upper.endsWith(def.suffix)) return code;
@@ -88,6 +101,7 @@ export function tickSizeForPrice(market: MarketCode, price: number): number {
   if (market === 'HK') return tierTick(HK_TICK_TIERS, price);
   if (market === 'JP') return tierTick(JP_TICK_TIERS, price);
   if (market === 'CN') return 0.01;
+  if (market === 'CRYPTO') return tierTick(CRYPTO_TICK_TIERS, price);
   return tierTick(US_TICK_TIERS, price);
 }
 
@@ -140,6 +154,7 @@ interface MarketsState {
   marketOf: (symbol: string) => MarketDef | undefined;
   currencyOf: (symbol: string) => string;
   lotSizeFor: (symbol: string) => number;
+  supportsFractionalFor: (symbol: string) => boolean;
   tickSizeFor: (symbol: string, price: number) => number;
   priceLimitPctFor: (symbol: string) => number | null;
   usdPerUnit: (currency: string) => number;
@@ -148,16 +163,19 @@ interface MarketsState {
 function fallbackMarket(code: MarketCode): MarketDef {
   return {
     code,
-    name: code,
+    name: code === 'CRYPTO' ? 'Cryptocurrency' : code,
     currency: DEFAULT_CURRENCY[code] ?? 'USD',
-    timezone: '',
-    exchange: '',
+    timezone: code === 'CRYPTO' ? 'UTC' : '',
+    exchange: code === 'CRYPTO' ? '24/7 Spot' : '',
     sessions: [],
-    lot_size: code === 'US' ? 1 : 100,
+    lot_size: code === 'US' || code === 'CRYPTO' ? 1 : 100,
     settlement: 'T+0',
-    suffix: '',
+    suffix: code === 'CRYPTO' ? '-USD' : '',
     price_limit_pct: null,
     decimals: 2,
+    is_24_7: code === 'CRYPTO',
+    supports_fractional: code === 'CRYPTO',
+    qty_decimals: code === 'CRYPTO' ? 8 : 0,
     catalog: [],
   };
 }
@@ -209,6 +227,12 @@ export const useMarketsStore = create<MarketsState>()(
       currencyOf: (symbol) => get().marketOf(symbol)?.currency ?? 'USD',
 
       lotSizeFor: (symbol) => get().marketOf(symbol)?.lot_size ?? 1,
+
+      supportsFractionalFor: (symbol) => {
+        const def = get().marketOf(symbol);
+        if (def?.supports_fractional !== undefined) return def.supports_fractional;
+        return marketCodeOfSymbol(symbol, get().markets) === 'CRYPTO';
+      },
 
       tickSizeFor: (symbol, price) =>
         tickSizeForPrice(marketCodeOfSymbol(symbol, get().markets), price),

@@ -10,6 +10,7 @@ REST API, the websocket handler and the matching engine.
 from __future__ import annotations
 
 import functools
+import math
 import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, time as dt_time, timedelta, timezone
@@ -73,12 +74,12 @@ class Session:
 
 @dataclass(frozen=True)
 class MarketDef:
-    code: str                 # canonical market code: US / HK / JP / CN
+    code: str                 # canonical market code: US / HK / JP / CN / CRYPTO
     name: str                 # English display name
     currency: str             # ISO 4217 settlement currency
     timezone: str             # IANA exchange timezone
     sessions: tuple[Session, ...]
-    lot_size: int             # board lot / minimum tradable increment
+    lot_size: int             # board lot / minimum tradable increment (equities)
     settlement: str           # "T+0", "T+1", ...
     suffix: str               # Yahoo-style symbol suffix ("" for US)
     exchange: str             # primary listing venue
@@ -86,6 +87,11 @@ class MarketDef:
     catalog: tuple[str, ...] = ()
     # Decimal places used for money display of this currency.
     decimals: int = 2
+    # Continuous 24/7 venues (crypto) never hit weekend/after-hours closures.
+    is_24_7: bool = False
+    # Fractional quantity support (e.g. 0.01 BTC). Equities trade whole shares.
+    supports_fractional: bool = False
+    qty_decimals: int = 0
 
 
 class MarketRegistry:
@@ -185,6 +191,27 @@ MARKETS = MarketRegistry([
             "601127.SS", "688981.SS",
         ),
     ),
+    MarketDef(
+        code="CRYPTO",
+        name="Cryptocurrency",
+        currency="USD",
+        timezone="UTC",
+        sessions=(Session(dt_time(0, 0), dt_time(23, 59, 59)),),
+        lot_size=1,
+        settlement="T+0",
+        suffix="-USD",
+        exchange="24/7 Spot",
+        price_limit_pct=None,
+        catalog=(
+            "BTC-USD", "ETH-USD", "SOL-USD", "BNB-USD", "XRP-USD",
+            "DOGE-USD", "ADA-USD", "AVAX-USD", "LINK-USD", "DOT-USD",
+            "LTC-USD", "SUI-USD",
+        ),
+        decimals=2,
+        is_24_7=True,
+        supports_fractional=True,
+        qty_decimals=8,
+    ),
 ])
 
 DEFAULT_MARKET = "US"
@@ -197,6 +224,9 @@ _SUFFIX_MARKET = {
     "SH": "CN",
     "SZ": "CN",
 }
+
+# Canonical pair quotes routed to CRYPTO (must not overlap with US class-share suffixes like -B).
+_CRYPTO_QUOTES = ("USD", "USDT", "USDC", "BTC", "ETH")
 
 # A-share boards with a wider daily price band.
 _CN_WIDE_LIMIT_PREFIXES = ("688", "300", "301", "689")
@@ -287,8 +317,26 @@ def resolve_symbol(
     # non-US markets, so "600519" + market=CN is unaffected.
     base, suffix = text, None
 
-    # No suffix: the market hint decides how a numeric code is interpreted.
+    # Crypto pairs: BTC-USD, BTC/USD, ETH-USDT, 1INCH-USD, etc. Checked BEFORE
+    # the bare US branch so hyphens/slashes resolve cleanly to CRYPTO while US
+    # class shares (BRK-B, RDS/A) still pass through untouched.
+    if "-" in text or "/" in text:
+        sep = "/" if "/" in text else "-"
+        left, _, right = text.rpartition(sep)
+        if left and right in _CRYPTO_QUOTES and left.isalnum() and len(left) <= 10:
+            # Normalize USDT/USDC to Yahoo's -USD pair? Preserve explicit quote
+            # for -USD/-USDT/-BTC/-ETH; BTC/USD -> BTC-USD canonical Yahoo shape.
+            return SymbolRef(f"{left}-{right}", MARKETS.require("CRYPTO"))
+
+    # No suffix: the market hint decides how numeric or bare codes resolve.
     hinted = MARKETS.get(market)
+    if hinted is not None and hinted.code == "CRYPTO":
+        # Bare coin symbol with explicit CRYPTO hint (e.g. "BTC" -> "BTC-USD").
+        # Require alphanumeric without ambiguous ETF auto-stealing when unhinted,
+        # since ETFs like "BTC" trade natively on NYSE.
+        if text.isalnum() and len(text) <= 10:
+            return SymbolRef(f"{text}-USD", hinted)
+        return None
     if hinted is not None and hinted.code != "US":
         if not base.isdigit():
             return None
@@ -363,6 +411,14 @@ _JP_TICKS: tuple[tuple[float, float], ...] = (
 )
 
 
+_CRYPTO_TICKS: tuple[tuple[float, float], ...] = (
+    (0.01, 0.000001),
+    (1.0, 0.0001),
+    (100.0, 0.001),
+    (float("inf"), 0.01),
+)
+
+
 def tick_size_for(market: MarketDef, price: float) -> float:
     """Minimum price increment for ``price`` in ``market``."""
     if price <= 0:
@@ -373,6 +429,8 @@ def tick_size_for(market: MarketDef, price: float) -> float:
         return next(tick for bound, tick in _HK_TICKS if price < bound)
     if market.code == "JP":
         return next(tick for bound, tick in _JP_TICKS if price < bound)
+    if market.code == "CRYPTO":
+        return next(tick for bound, tick in _CRYPTO_TICKS if price < bound)
     return 0.01
 
 
@@ -464,6 +522,18 @@ def _market_clock_cached(market: MarketDef, _bucket: int) -> dict:
 def _render_clock(market: MarketDef, moment: datetime) -> dict:
     tz = ZoneInfo(market.timezone)
     local = moment.astimezone(tz)
+    if market.is_24_7:
+        return {
+            "market": market.code,
+            "is_open": True,
+            "session": "open",
+            "is_24_7": True,
+            "timezone": market.timezone,
+            "currency": market.currency,
+            "now_local": _iso(local),
+            "next_open": None,
+            "next_close": None,
+        }
     today = local.date()
     windows = _upcoming_sessions(today, market, tz)
 
@@ -496,6 +566,7 @@ def _render_clock(market: MarketDef, moment: datetime) -> dict:
         "market": market.code,
         "is_open": state == "open",
         "session": state,
+        "is_24_7": False,
         "timezone": market.timezone,
         "currency": market.currency,
         "now_local": _iso(local),
@@ -510,6 +581,8 @@ def _is_open_between(market: MarketDef, local: datetime, day: date) -> bool:
     Same weekday rule as ``_upcoming_sessions`` (the one ``market_clock``
     uses), so the two can never disagree about whether a day trades.
     """
+    if market.is_24_7:
+        return True
     if day.weekday() not in WEEKDAYS_MON_FRI:
         return False
     tz = ZoneInfo(market.timezone)
@@ -562,7 +635,7 @@ def validate_order(
     symbol: str,
     side: str,
     order_type: str,
-    quantity: int,
+    quantity: float,
     price: Optional[float] = None,
     stop_price: Optional[float] = None,
     prev_close: Optional[float] = None,
@@ -578,20 +651,35 @@ def validate_order(
     side_u = str(getattr(side, "value", side)).upper()
     type_u = str(getattr(order_type, "value", order_type)).upper()
 
-    if not isinstance(quantity, int) or isinstance(quantity, bool):
-        try:
-            quantity = int(quantity)
-        except (TypeError, ValueError):
-            raise ValueError("Order quantity must be a whole number of shares")
-    if quantity <= 0:
+    if isinstance(quantity, bool):
+        raise ValueError("Order quantity must be numeric")
+    try:
+        qty_f = float(quantity)
+    except (TypeError, ValueError):
+        raise ValueError(
+            "Order quantity must be numeric"
+            if market.supports_fractional
+            else "Order quantity must be a whole number of shares"
+        )
+    if not math.isfinite(qty_f) or qty_f <= 0:
         raise ValueError("Order quantity must be positive")
 
-    lot = market.lot_size
-    if lot > 1 and quantity % lot != 0:
-        raise ValueError(
-            f"{market.code} orders must be a multiple of {lot} shares "
-            f"(board lot); got {quantity}"
-        )
+    if market.supports_fractional:
+        min_step = 10 ** (-market.qty_decimals) if market.qty_decimals > 0 else 1e-8
+        if qty_f + 1e-12 < min_step:
+            raise ValueError(
+                f"{market.code} minimum order quantity is {min_step:g}"
+            )
+    else:
+        if abs(qty_f - round(qty_f)) > 1e-9:
+            raise ValueError("Order quantity must be a whole number of shares")
+        qty_i = int(round(qty_f))
+        lot = market.lot_size
+        if lot > 1 and qty_i % lot != 0:
+            raise ValueError(
+                f"{market.code} orders must be a multiple of {lot} shares "
+                f"(board lot); got {qty_i}"
+            )
 
     if type_u == "LIMIT" and (price is None or price <= 0):
         raise ValueError("LIMIT orders require a positive price")
@@ -646,5 +734,8 @@ def market_payload(market: MarketDef) -> dict:
         "suffix": market.suffix,
         "price_limit_pct": market.price_limit_pct,
         "decimals": market.decimals,
+        "is_24_7": market.is_24_7,
+        "supports_fractional": market.supports_fractional,
+        "qty_decimals": market.qty_decimals,
         "catalog": list(market.catalog),
     }

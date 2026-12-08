@@ -80,7 +80,7 @@ class OrderRequest(BaseModel):
     symbol: str
     side: OrderSide
     order_type: OrderType
-    quantity: int
+    quantity: float
     price: Optional[float] = None
     stop_price: Optional[float] = None
     # Optional hint for bare numeric codes (e.g. "0700" + market "HK").
@@ -738,7 +738,7 @@ def create_api_router(broker: BaseBroker, feed: Any) -> APIRouter:
             "positions": {
                 sym: _position_payload(pos, fx_rates)
                 for sym, pos in p.positions.items()
-                if pos.quantity > 0
+                if pos.quantity > 1e-8
             },
         }
 

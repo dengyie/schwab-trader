@@ -120,10 +120,10 @@ class PortfolioLedger:
                     )
                 else:
                     pos = self.portfolio.positions[symbol]
-                    new_qty = pos.quantity + trade.quantity
+                    new_qty = round(pos.quantity + trade.quantity, 8)
                     if new_qty > 0:
                         pos.avg_cost = round(
-                            ((pos.quantity * pos.avg_cost) + trade_total) / new_qty, 6
+                            ((pos.quantity * pos.avg_cost) + trade_total) / new_qty, 8
                         )
                     pos.quantity = new_qty
                     pos.current_price = trade.price
@@ -134,20 +134,22 @@ class PortfolioLedger:
 
             elif trade.side == OrderSide.SELL:
                 pos = self.portfolio.positions.get(symbol)
-                if not pos or pos.quantity < trade.quantity:
+                if not pos or pos.quantity + 1e-9 < trade.quantity:
                     return False  # Disallow naked shorting in a paper cash account
 
-                net_proceeds_usd = round(trade_total_usd - trade.commission, 4)
+                exec_qty = min(trade.quantity, pos.quantity)
+                exec_total_usd = trade.price * exec_qty * rate
+                net_proceeds_usd = round(exec_total_usd - trade.commission, 4)
                 self.portfolio.cash = round(self.portfolio.cash + net_proceeds_usd, 4)
 
-                # Realized P&L: prorate the USD cost basis of the shares sold.
-                portion = trade.quantity / pos.quantity if pos.quantity else 1.0
+                # Realized P&L: prorate the USD cost basis of the units sold.
+                portion = exec_qty / pos.quantity if pos.quantity > 1e-10 else 1.0
                 cost_basis_sold = pos.cost_basis_usd * portion
-                realized_usd = trade_total_usd - cost_basis_sold - trade.commission
+                realized_usd = exec_total_usd - cost_basis_sold - trade.commission
 
                 # Native-currency realized P&L, for display next to the position.
                 native_commission = trade.commission / rate if rate else trade.commission
-                native_realized = (trade.price - pos.avg_cost) * trade.quantity - native_commission
+                native_realized = (trade.price - pos.avg_cost) * exec_qty - native_commission
 
                 pos.realized_pnl = round(pos.realized_pnl + native_realized, 4)
                 pos.realized_pnl_usd = round(pos.realized_pnl_usd + realized_usd, 4)
@@ -156,11 +158,12 @@ class PortfolioLedger:
                 )
 
                 pos.cost_basis_usd = round(max(0.0, pos.cost_basis_usd - cost_basis_sold), 4)
-                pos.quantity -= trade.quantity
+                pos.quantity = round(pos.quantity - exec_qty, 8)
                 pos.current_price = trade.price
 
-                # If fully closed, retain record with 0 qty for historical PnL
-                if pos.quantity == 0:
+                # If fully closed (within float dust tolerance), retain record with 0 qty
+                if pos.quantity <= 1e-8:
+                    pos.quantity = 0.0
                     pos.avg_cost = 0.0
                     pos.cost_basis_usd = 0.0
                     pos.bought_on = None

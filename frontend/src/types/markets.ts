@@ -4,7 +4,7 @@
 // （SPY、0700.HK、7203.T、600519.SS），市场由后缀唯一确定，
 // 因此前端无需把「市场」再塞进每一个 symbol 字符串里。
 
-export type MarketCode = 'US' | 'HK' | 'JP' | 'CN' | string;
+export type MarketCode = 'US' | 'HK' | 'JP' | 'CN' | 'CRYPTO' | string;
 
 /** 一个连续交易时段（本地时间，HH:MM）。 */
 export interface MarketSession {
@@ -19,6 +19,7 @@ export interface MarketClockInfo {
   market: MarketCode;
   is_open: boolean;
   session: SessionState;
+  is_24_7?: boolean;
   timezone: string;
   currency: string;
   now_local: string | null;
@@ -33,13 +34,16 @@ export interface MarketDef {
   timezone: string;
   exchange: string;
   sessions: MarketSession[];
-  /** 每手股数，下单数量必须是它的整数倍。 */
+  /** 每手股数，非小数市场下单数量必须是它的整数倍。 */
   lot_size: number;
   settlement: string;
   suffix: string;
   /** 涨跌停百分比（A 股 10/20），无限制市场为 null。 */
   price_limit_pct: number | null;
   decimals: number;
+  is_24_7?: boolean;
+  supports_fractional?: boolean;
+  qty_decimals?: number;
   catalog: string[];
   clock?: MarketClockInfo;
 }

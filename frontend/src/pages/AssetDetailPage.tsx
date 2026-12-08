@@ -43,9 +43,18 @@ const HISTORY_PARAMS: Record<TimeRange, string> = {
 };
 
 function formatCompactUsd(value: number, decimals = 2): string {
+  if (Math.abs(value) >= 1_000_000_000_000) return `$${(value / 1_000_000_000_000).toFixed(2)}T`;
+  if (Math.abs(value) >= 1_000_000_000) return `$${(value / 1_000_000_000).toFixed(2)}B`;
   if (Math.abs(value) >= 1_000_000) return `$${(value / 1_000_000).toFixed(2)}M`;
   if (Math.abs(value) >= 1_000) return `$${(value / 1_000).toFixed(2)}K`;
   return `$${value.toFixed(decimals)}`;
+}
+
+function formatQtyClean(raw: string | number, decimals = 2): string {
+  const num = typeof raw === 'number' ? raw : parseFloat(raw);
+  if (!Number.isFinite(num)) return '0';
+  if (Math.abs(num % 1) < 1e-8) return num.toFixed(decimals === 0 ? 0 : 0);
+  return Number(num.toFixed(6)).toString();
 }
 
 function formatPercent(value: number): string {
@@ -699,7 +708,7 @@ export function AssetDetailPage() {
     };
   }, [assetList, brokerMetrics]);
 
-  // Exposure breakdown: USD Cash + per-market equities (US / HK / JP / CN)
+  // Exposure breakdown: USD Cash + per-market exposure (US / HK / JP / CN / CRYPTO)
   const marketExposure = useMemo(() => {
     const bucketColors: Record<string, string> = {
       CASH: '#64748b',
@@ -707,6 +716,7 @@ export function AssetDetailPage() {
       HK: '#f59e0b',
       JP: '#8b5cf6',
       CN: '#ef4444',
+      CRYPTO: '#f7931a',
     };
     const buckets: Record<string, number> = {
       CASH: Math.max(0, totals.availableBalance),
@@ -714,6 +724,7 @@ export function AssetDetailPage() {
       HK: 0,
       JP: 0,
       CN: 0,
+      CRYPTO: 0,
     };
     for (const row of assetList) {
       if (row.isCash) continue;
@@ -795,7 +806,7 @@ export function AssetDetailPage() {
         activities.push({
           type: 'trade',
           title: `${o.side.toUpperCase()} ${o.symbol.replace('USDT', '')}`,
-          description: `${parseFloat(o.filledQty).toFixed(2)} @ ${formatMoney(parseFloat(o.avgPrice || '0'), o.currency)}`,
+          description: `${formatQtyClean(o.filledQty)} @ ${formatMoney(parseFloat(o.avgPrice || '0'), o.currency)}`,
           time: o.updatedAt,
           value: formatMoney(value, o.currency),
           isPositive: o.side === 'sell',
@@ -814,11 +825,11 @@ export function AssetDetailPage() {
     return activities.sort((a, b) => b.time - a.time).slice(0, 6);
   }, [orders, executionLogs, t.assets]);
 
-  // Group indices by market in canonical order (US / HK / JP / CN).
+  // Group indices by market in canonical order (US / HK / JP / CN / CRYPTO).
   // If /api/market/indices is unavailable (e.g. older backend or offline sim),
   // gracefully fall back to top catalog tickers per market from allTickers.
   const indicesByMarket = useMemo(() => {
-    const grouped: Record<string, MarketIndexQuote[]> = { US: [], HK: [], JP: [], CN: [] };
+    const grouped: Record<string, MarketIndexQuote[]> = { US: [], HK: [], JP: [], CN: [], CRYPTO: [] };
     for (const item of indicesResp?.indices ?? []) {
       if (!grouped[item.market]) grouped[item.market] = [];
       grouped[item.market]!.push(item);
@@ -861,7 +872,9 @@ export function AssetDetailPage() {
   );
 
   const sessionLabel = useCallback(
-    (session?: SessionState): string => {
+    (clk?: MarketClockInfo): string => {
+      if (clk?.is_24_7) return t.assets.session24x7;
+      const session = clk?.session;
       if (session === 'open') return t.assets.sessionOpen;
       if (session === 'break') return t.assets.sessionBreak;
       if (session === 'pre') return t.assets.sessionPre;
@@ -933,7 +946,7 @@ export function AssetDetailPage() {
                 <StatusIndicator
                   key={code}
                   status={sessionToIndicatorStatus(clk?.session)}
-                  label={`${code} · ${sessionLabel(clk?.session)}`}
+                  label={`${code === 'CRYPTO' ? 'CRYPTO' : code} · ${sessionLabel(clk)}`}
                   className="!py-1 !px-2.5 !text-[11px]"
                 />
               );
@@ -1208,7 +1221,7 @@ export function AssetDetailPage() {
                     </div>
                     <div className={styles.sessionBadge}>
                       <span className={`${styles.sessionDot} ${sessionDotClass(clk?.session)}`} />
-                      <span>{sessionLabel(clk?.session)}</span>
+                      <span>{sessionLabel(clk)}</span>
                     </div>
                   </div>
 
@@ -1251,7 +1264,10 @@ export function AssetDetailPage() {
                             <div className={styles.indexNumbers}>
                               <span className={styles.indexPrice}>
                                 {idx.price !== null
-                                  ? formatPriceByDecimals(idx.price, code === 'JP' ? 0 : 2)
+                                  ? formatPriceByDecimals(
+                                      idx.price,
+                                      code === 'JP' ? 0 : idx.price < 1 ? 4 : 2,
+                                    )
                                   : '—'}
                               </span>
                               <span
@@ -1270,6 +1286,78 @@ export function AssetDetailPage() {
             );
           })}
         </div>
+
+        {/* Crypto Global Macro Strip (Total Market Cap / 24h Vol / BTC.D / Fear & Greed) */}
+        {indicesResp?.crypto_macro && (
+          <div className={styles.cryptoMacroBar}>
+            <div className={styles.cryptoMacroBrand}>
+              <span className={styles.cryptoMacroDot} />
+              <span>{t.assets.cryptoMacro.title}</span>
+            </div>
+            <div className={styles.cryptoMacroItems}>
+              {typeof indicesResp.crypto_macro.total_market_cap_usd === 'number' && (
+                <div className={styles.cryptoMacroStat}>
+                  <span className={styles.cryptoMacroLabel}>{t.assets.cryptoMacro.marketCap}</span>
+                  <div className={styles.cryptoMacroValueRow}>
+                    <span className={styles.cryptoMacroValue}>
+                      {formatCompactUsd(indicesResp.crypto_macro.total_market_cap_usd)}
+                    </span>
+                    {typeof indicesResp.crypto_macro.market_cap_change_24h_pct === 'number' && (
+                      <span
+                        className={`${styles.cryptoMacroDelta} ${indicesResp.crypto_macro.market_cap_change_24h_pct >= 0 ? styles.positive : styles.negative}`}
+                      >
+                        {formatPercent(indicesResp.crypto_macro.market_cap_change_24h_pct)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {typeof indicesResp.crypto_macro.total_volume_24h_usd === 'number' && (
+                <div className={styles.cryptoMacroStat}>
+                  <span className={styles.cryptoMacroLabel}>{t.assets.cryptoMacro.volume24h}</span>
+                  <span className={styles.cryptoMacroValue}>
+                    {formatCompactUsd(indicesResp.crypto_macro.total_volume_24h_usd)}
+                  </span>
+                </div>
+              )}
+
+              {typeof indicesResp.crypto_macro.btc_dominance === 'number' && (
+                <div className={styles.cryptoMacroStat}>
+                  <span className={styles.cryptoMacroLabel}>{t.assets.cryptoMacro.btcDom}</span>
+                  <span className={styles.cryptoMacroValue}>
+                    {indicesResp.crypto_macro.btc_dominance.toFixed(1)}%
+                    {typeof indicesResp.crypto_macro.eth_dominance === 'number' && (
+                      <span className={styles.cryptoMacroSub}>
+                        · ETH {indicesResp.crypto_macro.eth_dominance.toFixed(1)}%
+                      </span>
+                    )}
+                  </span>
+                </div>
+              )}
+
+              {typeof indicesResp.crypto_macro.fear_greed_value === 'number' && (
+                <div className={styles.cryptoMacroStat}>
+                  <span className={styles.cryptoMacroLabel}>{t.assets.cryptoMacro.fearGreed}</span>
+                  <span
+                    className={`${styles.cryptoMacroValue} ${styles.fearGreedValue} ${
+                      indicesResp.crypto_macro.fear_greed_value <= 30
+                        ? styles.negative
+                        : indicesResp.crypto_macro.fear_greed_value >= 60
+                          ? styles.positive
+                          : ''
+                    }`}
+                  >
+                    {indicesResp.crypto_macro.fear_greed_value}
+                    {indicesResp.crypto_macro.fear_greed_label
+                      ? ` · ${indicesResp.crypto_macro.fear_greed_label}`
+                      : ''}
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Cross-Market Breadth & Top Movers */}
         {allTickers.length > 0 && (
@@ -1480,7 +1568,7 @@ export function AssetDetailPage() {
                       </td>
                       <td className={styles.numericCell}>
                         <span className={styles.balanceValue}>
-                          {parseFloat(asset.total).toFixed(asset.isCash ? 2 : 2)}
+                          {asset.isCash ? parseFloat(asset.total).toFixed(2) : formatQtyClean(asset.total)}
                         </span>
                       </td>
                       <td className={styles.numericCell}>

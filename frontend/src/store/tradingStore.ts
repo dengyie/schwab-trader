@@ -610,11 +610,14 @@ export const useTradingStore = create<TradingState>()(
               return { blocked: 'markets_loading' };
             }
 
-            // Every venue trades whole shares; foreign markets add a board
-            // lot on top of that. The backend re-validates, this only keeps
-            // obviously-invalid input from leaving the form.
-            const lot = Math.max(1, Math.floor(useMarketsStore.getState().lotSizeFor(symbol)));
-            const execQuantity = Math.floor(parseFloat(quantity) / lot) * lot;
+            // Equities trade whole shares / board lots; fractional venues (CRYPTO) allow decimals up to 8 places.
+            const supportsFrac = marketsNow.supportsFractionalFor(symbol);
+            const rawQty = parseFloat(quantity);
+            if (!Number.isFinite(rawQty) || rawQty <= 0) return { blocked: 'lot_floor_zero' };
+            const lot = Math.max(1, Math.floor(marketsNow.lotSizeFor(symbol)));
+            const execQuantity = supportsFrac
+              ? Number(rawQty.toFixed(8))
+              : Math.floor(rawQty / lot) * lot;
             if (!(execQuantity > 0)) return { blocked: 'lot_floor_zero' };
 
             const now = Date.now();
@@ -704,12 +707,16 @@ export const useTradingStore = create<TradingState>()(
               return { blocked: 'invalid_params' };
             }
 
-            const lot = Math.max(1, Math.floor(useMarketsStore.getState().lotSizeFor(symbol)));
+            const marketsNow = useMarketsStore.getState();
+            const supportsFrac = marketsNow.supportsFractionalFor(symbol);
+            const lot = Math.max(1, Math.floor(marketsNow.lotSizeFor(symbol)));
             const qtyNum = parseFloat(quantity);
             if (!Number.isFinite(qtyNum) || qtyNum <= 0 || qtyNum > 1e9) {
               return { blocked: 'invalid_params' };
             }
-            const execQuantity = Math.floor(qtyNum / lot) * lot;
+            const execQuantity = supportsFrac
+              ? Number(qtyNum.toFixed(8))
+              : Math.floor(qtyNum / lot) * lot;
             if (!(execQuantity > 0)) return { blocked: 'invalid_params' };
 
             // Prices and sizing are validated by the broker when the winning
@@ -803,8 +810,14 @@ export const useTradingStore = create<TradingState>()(
               return { blocked: 'data_confidence' };
             }
 
-            const lot = Math.max(1, Math.floor(useMarketsStore.getState().lotSizeFor(symbol)));
-            const execQuantity = Math.floor(parseFloat(quantity) / lot) * lot;
+            const marketsNow = useMarketsStore.getState();
+            const supportsFrac = marketsNow.supportsFractionalFor(symbol);
+            const lot = Math.max(1, Math.floor(marketsNow.lotSizeFor(symbol)));
+            const rawQty = parseFloat(quantity);
+            if (!Number.isFinite(rawQty) || rawQty <= 0) return { blocked: 'lot_floor_zero' };
+            const execQuantity = supportsFrac
+              ? Number(rawQty.toFixed(8))
+              : Math.floor(rawQty / lot) * lot;
             if (!(execQuantity > 0)) return { blocked: 'lot_floor_zero' };
 
             const parsedValue = parseFloat(trailingValue);

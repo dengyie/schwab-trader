@@ -1322,8 +1322,91 @@
 
 .globalMarketsGrid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
   gap: var(--space-4);
+}
+
+.cryptoMacroBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-lg);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-subtle);
+}
+
+.cryptoMacroBrand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  color: var(--text-secondary);
+}
+
+.cryptoMacroDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #f7931a;
+  box-shadow: 0 0 0 3px rgba(247, 147, 26, 0.2);
+}
+
+.cryptoMacroItems {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-5);
+}
+
+.cryptoMacroStat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cryptoMacroLabel {
+  font-size: var(--font-size-2xs);
+  color: var(--text-tertiary);
+}
+
+.cryptoMacroValueRow {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.cryptoMacroValue {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
+  color: var(--text-primary);
+}
+
+.cryptoMacroSub {
+  margin-left: 4px;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  color: var(--text-tertiary);
+}
+
+.cryptoMacroDelta {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+}
+
+.cryptoMacroDelta.positive,
+.fearGreedValue.positive {
+  color: var(--color-success);
+}
+
+.cryptoMacroDelta.negative,
+.fearGreedValue.negative {
+  color: var(--color-error);
 }
 
 .marketGroupCard {
@@ -1598,10 +1681,6 @@
    ======================================== */
 
 @media (max-width: 1400px) {
-  .globalMarketsGrid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
   .heroSection {
     grid-template-columns: 1fr 1fr;
   }

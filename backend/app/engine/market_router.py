@@ -114,7 +114,7 @@ class MarketRouterBroker(BaseBroker):
         symbol: str,
         side: OrderSide,
         order_type: OrderType,
-        quantity: int,
+        quantity: float,
         price: Optional[float] = None,
         stop_price: Optional[float] = None,
         trail_value: Optional[float] = None,

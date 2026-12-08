@@ -23,10 +23,22 @@ export interface MarketIndexQuote {
   sparkline: number[];
 }
 
+export interface CryptoMacroMetrics {
+  total_market_cap_usd?: number;
+  total_volume_24h_usd?: number;
+  btc_dominance?: number;
+  eth_dominance?: number;
+  market_cap_change_24h_pct?: number;
+  active_cryptocurrencies?: number;
+  fear_greed_value?: number;
+  fear_greed_label?: string;
+}
+
 export interface GlobalIndicesResponse {
   updated_at: number;
   clocks: Record<string, MarketClockInfo>;
   indices: MarketIndexQuote[];
+  crypto_macro?: CryptoMacroMetrics | null;
 }
 
 export interface MarketTicker {
@@ -122,7 +134,7 @@ export async function fetchAllTickers(market?: string | null): Promise<MarketTic
  *  每市场仍走各自的条件请求缓存；单市场失败不拖垮整页（回退该市场缓存，
  *  再不行就空数组——别的市场照常渲染）。 */
 export async function fetchAllMarketsTickers(
-  markets: readonly string[] = ['US', 'HK', 'JP', 'CN'],
+  markets: readonly string[] = ['US', 'HK', 'JP', 'CN', 'CRYPTO'],
 ): Promise<MarketTicker[]> {
   const results = await Promise.all(
     markets.map(async (m) => {
@@ -274,9 +286,23 @@ export function formatVolume(v: number): string {
 export function formatPrice(p: number): string {
   if (p >= 1000) return p.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   if (p >= 1) return p.toFixed(2);
-  return p.toFixed(4);
+  if (p >= 0.01) return p.toFixed(4);
+  return p.toFixed(6);
 }
 
 export function parseSymbol(s: string) {
+  const upper = (s || '').toUpperCase().trim();
+  const dashIdx = upper.lastIndexOf('-');
+  if (dashIdx > 0) {
+    const base = upper.slice(0, dashIdx);
+    const quote = upper.slice(dashIdx + 1);
+    if (['USD', 'USDT', 'USDC', 'BTC', 'ETH'].includes(quote)) {
+      return { base, quote };
+    }
+  }
+  const slashIdx = upper.lastIndexOf('/');
+  if (slashIdx > 0) {
+    return { base: upper.slice(0, slashIdx), quote: upper.slice(slashIdx + 1) };
+  }
   return { base: s, quote: 'USD' };
 }

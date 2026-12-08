@@ -39,7 +39,7 @@ export function GlobalCommandPalette({ isOpen, onOpenChange }: GlobalCommandPale
     const navItems: CommandItem[] = [
       { id: 'nav:/overview', label: t.nav.overview || 'Overview', hint: isZh ? '全球市场大盘与收益总览' : 'Global indices & portfolio overview', icon: 'globe', group: navGroup, shortcut: 'G O' },
       { id: 'nav:/trade', label: t.nav.trade || 'Trade', hint: isZh ? '专业 K 线与盘口交易终端' : 'Pro charts, depth & order entry', icon: 'terminal', group: navGroup, shortcut: 'G T' },
-      { id: 'nav:/markets', label: t.nav.markets || 'Markets', hint: isZh ? 'US / HK / JP / CN 全市场行情表' : 'Cross-market screener & breadth', icon: 'layers', group: navGroup, shortcut: 'G M' },
+      { id: 'nav:/markets', label: t.nav.markets || 'Markets', hint: isZh ? 'US / HK / JP / CN / Crypto 全市场行情表' : 'Cross-market & Crypto screener', icon: 'layers', group: navGroup, shortcut: 'G M' },
       { id: 'nav:/wallet', label: t.nav.wallet || 'Wallet', hint: isZh ? '多币种资产与资金流水' : 'Balances & ledger summary', icon: 'sparkles', group: navGroup },
       { id: 'nav:/orders', label: t.nav.orders || 'Orders', hint: isZh ? '挂单、成交历史与触发器' : 'Working orders, fills & triggers', icon: 'clock', group: navGroup },
       { id: 'nav:/settings', label: t.settings.title || 'Settings', hint: isZh ? '界面偏好与系统诊断' : 'Preferences & diagnostics', icon: 'sliders', group: navGroup },

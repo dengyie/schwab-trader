@@ -270,16 +270,32 @@ def test_multi_market_catalog_and_rules():
     """Multi-market endpoints: catalog, per-market tickers, symbol routing and
     exchange rule enforcement on the order API (no network in offline mode)."""
     with TestClient(app) as client:
-        # Catalog is self-consistent for all four markets.
+        # Catalog is self-consistent for all five markets.
         markets = client.get("/api/markets", headers=AUTH).json()
         by_code = {m["code"]: m for m in markets["markets"]}
-        assert set(by_code) == {"US", "HK", "JP", "CN"}
+        assert set(by_code) == {"US", "HK", "JP", "CN", "CRYPTO"}
+        assert by_code["CRYPTO"]["is_24_7"] is True
+        assert by_code["CRYPTO"]["supports_fractional"] is True
         assert by_code["HK"]["currency"] == "HKD"
         assert by_code["HK"]["lot_size"] == 100
         assert by_code["CN"]["settlement"] == "T+1"
         assert by_code["JP"]["suffix"] == ".T"
         assert "base_currency" in markets
         assert markets["fx_rates"]["USD"] == 1.0
+
+        # Fractional crypto order resolves cleanly and stays valid 24/7.
+        crypto_ord = client.post("/api/orders", json={
+            "symbol": "BTC/USD",
+            "side": "BUY",
+            "order_type": "LIMIT",
+            "quantity": 0.025,
+            "price": 50000.0,
+        }, headers=AUTH)
+        assert crypto_ord.status_code == 200
+        c_body = crypto_ord.json()
+        assert c_body["symbol"] == "BTC-USD"
+        assert c_body["market"] == "CRYPTO"
+        assert c_body["quantity"] == 0.025
 
         # International tickers are served (empty offline, never a crash).
         hk_tickers = client.get("/api/market/tickers?market=HK", headers=AUTH)

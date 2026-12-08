@@ -83,7 +83,7 @@ class AlpacaPaperBroker(BaseBroker):
 
         # Fill detection state: last observed filled quantity per order
         self._last_order_status: Dict[str, OrderStatus] = {}
-        self._last_filled_qty: Dict[str, int] = {}
+        self._last_filled_qty: Dict[str, float] = {}
 
     def _prune_cached_orders(self) -> None:
         """Bound the local venue cache and its fill-detection side tables.
@@ -220,8 +220,8 @@ class AlpacaPaperBroker(BaseBroker):
         Caller must hold ``_state_lock`` (it mutates the tracking dicts).
         """
         was_known = order.order_id in self._last_order_status
-        prev_filled = self._last_filled_qty.get(order.order_id, 0)
-        newly = order.filled_quantity - prev_filled
+        prev_filled = self._last_filled_qty.get(order.order_id, 0.0)
+        newly = round(order.filled_quantity - prev_filled, 8)
 
         self._last_order_status[order.order_id] = order.status
         self._last_filled_qty[order.order_id] = order.filled_quantity
@@ -262,7 +262,7 @@ class AlpacaPaperBroker(BaseBroker):
         symbol: str,
         side: OrderSide,
         order_type: OrderType,
-        quantity: int,
+        quantity: float,
         price: Optional[float] = None,
         stop_price: Optional[float] = None,
         trail_value: Optional[float] = None,
@@ -271,6 +271,7 @@ class AlpacaPaperBroker(BaseBroker):
     ) -> Order:
         if quantity <= 0:
             raise ValueError("Order quantity must be positive")
+        qty_wire = int(round(quantity)) if abs(quantity - round(quantity)) <= 1e-9 else quantity
 
         tif = (time_in_force or "day").upper()
         # Same legal set as the request layer (DAY/GTC — routes.py validator).
@@ -287,7 +288,7 @@ class AlpacaPaperBroker(BaseBroker):
 
         payload = {
             "symbol": symbol.upper(),
-            "qty": str(quantity),
+            "qty": str(qty_wire),
             "side": "buy" if side == OrderSide.BUY else "sell",
             "type": order_type.value.lower(),
             # Venue-resting conditionals arrive with 'gtc' from the client

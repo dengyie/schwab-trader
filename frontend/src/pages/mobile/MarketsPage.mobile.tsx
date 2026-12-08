@@ -204,6 +204,7 @@ export function MobileMarketsPage() {
     { id: 'HK' as const, label: 'HK' },
     { id: 'JP' as const, label: 'JP' },
     { id: 'CN' as const, label: 'A股' },
+    { id: 'CRYPTO' as const, label: 'Crypto' },
   ];
 
   const categorySegments = [
