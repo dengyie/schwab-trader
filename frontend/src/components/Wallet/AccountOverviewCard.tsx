@@ -3,6 +3,8 @@ import { useWalletStore, selectAccount, selectBalances } from '../../store/walle
 import { useWatchlistStore, selectSymbols } from '../../store/watchlistStore';
 import { useI18n } from '../../i18n';
 import { Icon } from '../Icon';
+import { SpotlightGlareCard } from '../awesome-ui/SpotlightGlareCard';
+import { StatusIndicator, type StatusType } from '../awesome-ui/StatusIndicator';
 import Decimal from 'decimal.js';
 import styles from './AccountOverviewCard.module.css';
 
@@ -41,16 +43,15 @@ export function AccountOverviewCard() {
     return getTotalEquity(prices);
   }, [getTotalEquity, prices]);
 
-  const getStatusColor = (status: string) => {
+  const getStatusType = (status: string): StatusType => {
     switch (status) {
       case 'active':
-        return 'var(--color-success)';
+        return 'online';
       case 'pending':
-        return 'var(--color-warning)';
+        return 'connecting';
       case 'suspended':
-        return 'var(--color-error)';
       default:
-        return 'var(--text-secondary)';
+        return 'error';
     }
   };
 
@@ -109,7 +110,12 @@ export function AccountOverviewCard() {
   }
 
   return (
-    <div className={`card ${styles.container}`}>
+    <SpotlightGlareCard
+      glareOpacity={0.14}
+      enableTilt={false}
+      className="!rounded-xl !bg-[var(--bg-secondary)] !border-[var(--border-subtle)] !text-[var(--text-primary)] !shadow-none"
+    >
+    <div className={styles.container} style={{ border: 'none', background: 'transparent' }}>
       <div className="card-header">
         <Icon name="briefcase" size="sm" />
         <span>{t.wallet?.accountOverview || 'Account Overview'}</span>
@@ -170,16 +176,11 @@ export function AccountOverviewCard() {
             <span className={styles.detailLabel}>
               {t.wallet?.accountStatus || 'Status'}
             </span>
-            <span 
-              className={styles.statusBadge}
-              style={{ color: getStatusColor(account.status) }}
-            >
-              <span 
-                className={styles.statusDot}
-                style={{ backgroundColor: getStatusColor(account.status) }}
-              />
-              {getStatusText(account.status)}
-            </span>
+            <StatusIndicator
+              status={getStatusType(account.status)}
+              label={getStatusText(account.status)}
+              className="!py-0.5 !px-2 !text-[11px]"
+            />
           </div>
         </div>
 
@@ -202,6 +203,7 @@ export function AccountOverviewCard() {
         </div>
       </div>
     </div>
+    </SpotlightGlareCard>
   );
 }
 

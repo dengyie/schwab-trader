@@ -2,6 +2,8 @@ import { useState, useEffect } from 'react';
 import { useAuthStore } from '../store/authStore';
 import { useI18n } from '../i18n';
 import { Icon } from '../components/Icon';
+import { EmptyState } from '../components/awesome-ui/EmptyState';
+import { StatusIndicator } from '../components/awesome-ui/StatusIndicator';
 import { AvatarUpload } from '../components/AvatarUpload';
 import { useIsMobile } from '../hooks/useMediaQuery';
 import { MobileAccountPage } from './mobile';
@@ -110,10 +112,12 @@ export function SettingsPage() {
   if (!user) {
     return (
       <div className={styles.container}>
-        <div className={styles.notLoggedIn}>
-          <Icon name="user" size="xl" />
-          <p>{locale === 'zh-CN' ? '请先登录' : 'Please sign in first'}</p>
-        </div>
+        <EmptyState
+          icon="lock"
+          title={locale === 'zh-CN' ? '请先登录' : 'Please sign in first'}
+          description={locale === 'zh-CN' ? '登录后即可管理个人资料与安全令牌' : 'Sign in to manage your profile and access token'}
+          className="m-auto"
+        />
       </div>
     );
   }
@@ -123,6 +127,11 @@ export function SettingsPage() {
       <div className={styles.sidebar}>
         <div className={styles.sidebarHeader}>
           <h2 className={styles.sidebarTitle}>{t.settings?.title || 'Settings'}</h2>
+          <StatusIndicator
+            status="online"
+            label={locale === 'zh-CN' ? '会话有效' : 'Session Active'}
+            className="!py-0.5 !px-2 !text-[10px] mt-2"
+          />
         </div>
         <nav className={styles.nav}>
           <button

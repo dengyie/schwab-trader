@@ -13,6 +13,7 @@ import { useTradingStore, selectPositions } from '../../store/tradingStore';
 import { useMarketsStore, MARKET_CODES } from '../../store/marketsStore';
 import { useI18n } from '../../i18n';
 import { Icon } from '../Icon';
+import { StatusIndicator } from '../awesome-ui/StatusIndicator';
 import { apiFetch } from '../../services/apiClient';
 import { formatPriceByDecimals, currencySymbol, currencyDecimals } from '../../utils/money';
 import styles from './Watchlist.module.css';
@@ -442,7 +443,21 @@ export function Watchlist({ onSymbolChange, isCollapsed = false, compact: _compa
     <div className={`card ${styles.container} ${isCollapsed ? styles.collapsed : ''}`}>
       {!isCollapsed && (
         <div className="card-header">
-          <span>{t.watchlist?.title || 'Watchlist'}</span>
+          <div className="flex items-center gap-2">
+            <span>{t.watchlist?.title || 'Watchlist'}</span>
+            {(() => {
+              const def = markets.find((m) => m.code === activeMarket);
+              const isOpen = def?.clock?.is_open;
+              if (isOpen === undefined) return null;
+              return (
+                <StatusIndicator
+                  status={isOpen ? 'online' : 'offline'}
+                  label={def?.clock?.is_24_7 ? '24/7' : isOpen ? (t.assets?.sessionOpen || 'Open') : (t.assets?.sessionClosed || 'Closed')}
+                  className="!py-0.5 !px-1.5 !text-[10px]"
+                />
+              );
+            })()}
+          </div>
           <button 
             className={`${styles.filterBtn} ${showFavoritesOnly ? styles.active : ''}`}
             onClick={() => setShowFavoritesOnly(!showFavoritesOnly)}

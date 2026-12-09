@@ -6,6 +6,9 @@ import { useMarketsStore } from '../store/marketsStore';
 import { usdValue } from '../utils/money';
 import { Icon, IconName } from '../components/Icon';
 import { EmptyState } from '../components/awesome-ui/EmptyState';
+import { SpotlightGlareCard } from '../components/awesome-ui/SpotlightGlareCard';
+import { AnimatedCounter } from '../components/awesome-ui/AnimatedCounter';
+import { StatusIndicator } from '../components/awesome-ui/StatusIndicator';
 import { useIsMobile } from '../hooks/useMediaQuery';
 import { MobileOrdersPage } from './mobile';
 import { TriggerList, ExecutionLogList } from '../components/AutomationPanel';
@@ -133,14 +136,21 @@ function StatCard({
   highlight?: boolean;
 }) {
   return (
-    <div className={`${styles.statCard} ${highlight ? styles.highlight : ''}`}>
+    <SpotlightGlareCard
+      glareOpacity={0.14}
+      enableTilt={false}
+      className={`!rounded-xl !bg-[var(--bg-secondary)] !border-[var(--border-subtle)] !text-[var(--text-primary)] !shadow-none ${highlight ? styles.highlight : ''}`}
+    >
+    <div className={styles.statCard} style={{ border: 'none', background: 'transparent' }}>
       <div className={styles.statHeader}>
         <Icon name={icon} size="sm" className={styles.statIcon} />
         <span className={styles.statLabel}>{label}</span>
       </div>
       <div className={styles.statBody}>
         <span className={`${styles.statValue} ${trend === 'up' ? 'price-up' : trend === 'down' ? 'price-down' : ''}`}>
-          {value}
+          {typeof value === 'number'
+            ? (value === 0 ? '0' : <AnimatedCounter key={value} target={value} duration={600} />)
+            : value}
         </span>
         {sparkData && sparkColor && <MiniSparkline data={sparkData} color={sparkColor} />}
       </div>
@@ -148,6 +158,7 @@ function StatCard({
         <span className={styles.statSubValue}>{subValue}</span>
       )}
     </div>
+    </SpotlightGlareCard>
   );
 }
 
@@ -801,7 +812,7 @@ export function OrdersPage() {
               <Icon name="layers" size="lg" />
               Order Management
             </h1>
-            <span className={styles.simulatedBadge}>Paper Trading</span>
+            <StatusIndicator status="online" label="Paper Trading" className="!py-1 !px-2.5 !text-[11px]" />
           </div>
           <div className={styles.headerActions}>
             <button className={styles.exportBtn} onClick={handleExportCsv}>

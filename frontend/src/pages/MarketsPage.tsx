@@ -5,6 +5,8 @@ import { Sparkline } from '../components/Chart';
 import { Icon, IconName } from '../components/Icon';
 import { SpotlightGlareCard } from '../components/awesome-ui/SpotlightGlareCard';
 import { EmptyState } from '../components/awesome-ui/EmptyState';
+import { AnimatedCounter } from '../components/awesome-ui/AnimatedCounter';
+import { StatusIndicator } from '../components/awesome-ui/StatusIndicator';
 import { formatMoney } from '../utils/money';
 import { useWatchlistStore } from '../store/watchlistStore';
 import { useInViewOnce } from '../hooks/useInViewOnce';
@@ -241,7 +243,12 @@ export function MarketsPage() {
       {/* Header Intelligence Dashboard */}
       <div className={styles.dashboard}>
         {/* Card 1: Market Sentiment */}
-        <div className={styles.statCard}>
+        <SpotlightGlareCard
+          glareOpacity={0.14}
+          enableTilt={false}
+          className="!rounded-xl !bg-[var(--bg-secondary)] !border-[var(--border-subtle)] !text-[var(--text-primary)] !shadow-none"
+        >
+        <div className={styles.statCard} style={{ border: 'none', background: 'transparent' }}>
           <div className={styles.statHeader}>
             <span className={styles.statLabel}>Market Sentiment</span>
             <span className={`${styles.sentimentBadge} ${stats.avgChange >= 0 ? styles.bullish : styles.bearish}`}>
@@ -254,39 +261,59 @@ export function MarketsPage() {
           <div className={styles.breadthLegend}>
             <div className={styles.legendItem}>
               <span className={styles.legendDot} style={{ background: 'var(--color-price-up)' }} />
-              <span className={styles.legendValue}>{stats.up}</span>
+              <span className={styles.legendValue}>
+                {stats.up > 0 ? <AnimatedCounter key={stats.up} target={stats.up} duration={600} /> : 0}
+              </span>
               <span className={styles.legendLabel}>Gainers</span>
             </div>
             <div className={styles.legendItem}>
               <span className={styles.legendDot} style={{ background: 'var(--text-tertiary)' }} />
-              <span className={styles.legendValue}>{stats.neutral}</span>
+              <span className={styles.legendValue}>
+                {stats.neutral > 0 ? <AnimatedCounter key={stats.neutral} target={stats.neutral} duration={600} /> : 0}
+              </span>
               <span className={styles.legendLabel}>Neutral</span>
             </div>
             <div className={styles.legendItem}>
               <span className={styles.legendDot} style={{ background: 'var(--color-price-down)' }} />
-              <span className={styles.legendValue}>{stats.down}</span>
+              <span className={styles.legendValue}>
+                {stats.down > 0 ? <AnimatedCounter key={stats.down} target={stats.down} duration={600} /> : 0}
+              </span>
               <span className={styles.legendLabel}>Decliners</span>
             </div>
           </div>
         </div>
+        </SpotlightGlareCard>
 
         {/* Card 2: 24h Trading Volume */}
-        <div className={styles.statCard}>
+        <SpotlightGlareCard
+          glareOpacity={0.14}
+          enableTilt={false}
+          className="!rounded-xl !bg-[var(--bg-secondary)] !border-[var(--border-subtle)] !text-[var(--text-primary)] !shadow-none"
+        >
+        <div className={styles.statCard} style={{ border: 'none', background: 'transparent' }}>
           <div className={styles.statHeader}>
             <span className={styles.statLabel}>24h Trading Volume</span>
-            <span className={styles.pairCount}>{stats.totalPairs} pairs</span>
+            <StatusIndicator
+              status="online"
+              label={`${stats.totalPairs} venues`}
+              className="!py-0.5 !px-2 !text-[10px]"
+            />
           </div>
           <span className={styles.statValue}>${formatVolume(stats.totalVol)}</span>
           <div className={styles.volumeSubtext}>
             <span>Aggregate USD Volume</span>
           </div>
         </div>
+        </SpotlightGlareCard>
 
         {/* Card 3: Top Performer */}
-        <div 
-          className={`${styles.statCard} ${styles.clickableCard}`}
+        <SpotlightGlareCard
+          glareOpacity={0.16}
+          enableTilt={false}
           onClick={() => stats.topGainer && handleSelect(stats.topGainer.symbol)}
+          className={`!rounded-xl !bg-[var(--bg-secondary)] !border-[var(--border-subtle)] !text-[var(--text-primary)] !shadow-none ${styles.clickableCard}`}
         >
+        <div className={styles.statCard} style={{ border: 'none', background: 'transparent' }}>
           <div className={styles.statHeader}>
             <span className={styles.statLabel}>Top Performer</span>
             <span className={styles.timeframe}>24H</span>
@@ -310,12 +337,16 @@ export function MarketsPage() {
             <div className={styles.skeletonLarge} />
           )}
         </div>
+        </SpotlightGlareCard>
 
         {/* Card 4: Volume Leader */}
-        <div 
-          className={`${styles.statCard} ${styles.clickableCard}`}
+        <SpotlightGlareCard
+          glareOpacity={0.16}
+          enableTilt={false}
           onClick={() => stats.volumeLeader && handleSelect(stats.volumeLeader.symbol)}
+          className={`!rounded-xl !bg-[var(--bg-secondary)] !border-[var(--border-subtle)] !text-[var(--text-primary)] !shadow-none ${styles.clickableCard}`}
         >
+        <div className={styles.statCard} style={{ border: 'none', background: 'transparent' }}>
           <div className={styles.statHeader}>
             <span className={styles.statLabel}>Volume Leader</span>
             <span className={styles.timeframe}>24H</span>
@@ -339,6 +370,7 @@ export function MarketsPage() {
             <div className={styles.skeletonLarge} />
           )}
         </div>
+        </SpotlightGlareCard>
       </div>
 
       <div className={`card ${styles.mainCard}`}>

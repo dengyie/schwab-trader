@@ -15,6 +15,7 @@ import { Sparkline } from '../components/Chart/Sparkline';
 import { SpotlightGlareCard } from '../components/awesome-ui/SpotlightGlareCard';
 import { StatusIndicator, type StatusType } from '../components/awesome-ui/StatusIndicator';
 import { EmptyState } from '../components/awesome-ui/EmptyState';
+import { AnimatedCounter } from '../components/awesome-ui/AnimatedCounter';
 import { formatMoney, formatPriceByDecimals, usdValue } from '../utils/money';
 import { apiFetch } from '../services/apiClient';
 import {
@@ -362,20 +363,28 @@ function StatCard({
   };
 
   return (
-    <div
-      className={`${styles.statCard} ${onClick ? styles.clickable : ''}`}
+    <SpotlightGlareCard
+      glareOpacity={0.14}
+      enableTilt={false}
       onClick={onClick}
+      className={`!rounded-xl !bg-[var(--bg-secondary)] !border-[var(--border-subtle)] !text-[var(--text-primary)] !shadow-none ${onClick ? styles.clickable : ''}`}
       style={{ '--stat-color': colorMap[color] } as React.CSSProperties}
     >
-      <div className={styles.statIcon}>
-        <Icon name={icon} size="sm" />
+      <div className={styles.statCard} style={{ border: 'none', background: 'transparent' }}>
+        <div className={styles.statIcon}>
+          <Icon name={icon} size="sm" />
+        </div>
+        <div className={styles.statContent}>
+          <span className={styles.statValue}>
+            {typeof value === 'number'
+              ? (value === 0 ? '0' : <AnimatedCounter key={value} target={value} duration={650} />)
+              : value}
+          </span>
+          <span className={styles.statLabel}>{label}</span>
+          {subValue && <span className={styles.statSub}>{subValue}</span>}
+        </div>
       </div>
-      <div className={styles.statContent}>
-        <span className={styles.statValue}>{value}</span>
-        <span className={styles.statLabel}>{label}</span>
-        {subValue && <span className={styles.statSub}>{subValue}</span>}
-      </div>
-    </div>
+    </SpotlightGlareCard>
   );
 }
 
@@ -1369,7 +1378,9 @@ export function AssetDetailPage() {
                           : ''
                     }`}
                   >
-                    {indicesResp.crypto_macro.fear_greed_value}
+                    {indicesResp.crypto_macro.fear_greed_value > 0
+                      ? <AnimatedCounter key={indicesResp.crypto_macro.fear_greed_value} target={indicesResp.crypto_macro.fear_greed_value} duration={650} />
+                      : '0'}
                     {indicesResp.crypto_macro.fear_greed_label
                       ? ` · ${indicesResp.crypto_macro.fear_greed_label}`
                       : ''}
@@ -1496,13 +1507,16 @@ export function AssetDetailPage() {
               <span className={styles.moversLabel}>{t.assets.marketBreadthTitle}</span>
               <div className={styles.breadthCounts}>
                 <span className={styles.positive}>
-                  {t.assets.advancers}: {breadthStats.advancers}
+                  {t.assets.advancers}:{' '}
+                  {breadthStats.advancers > 0 ? <AnimatedCounter key={breadthStats.advancers} target={breadthStats.advancers} duration={600} /> : 0}
                 </span>
                 <span className={styles.negative}>
-                  {t.assets.decliners}: {breadthStats.decliners}
+                  {t.assets.decliners}:{' '}
+                  {breadthStats.decliners > 0 ? <AnimatedCounter key={breadthStats.decliners} target={breadthStats.decliners} duration={600} /> : 0}
                 </span>
                 <span>
-                  {t.assets.flat}: {breadthStats.flat}
+                  {t.assets.flat}:{' '}
+                  {breadthStats.flat > 0 ? <AnimatedCounter key={breadthStats.flat} target={breadthStats.flat} duration={600} /> : 0}
                 </span>
               </div>
               <div className={styles.breadthBarTrack}>
@@ -1674,7 +1688,19 @@ export function AssetDetailPage() {
                 </tr>
               </thead>
               <tbody>
-                {filteredAssets.map((asset) => {
+                {filteredAssets.length === 0 ? (
+                  <tr>
+                    <td colSpan={6}>
+                      <EmptyState
+                        icon="layers"
+                        title={searchQuery ? t.markets.emptySearch : (t.wallet?.noAssets || 'No holdings yet')}
+                        actionLabel={t.assets.startTrading}
+                        onAction={() => navigate('/trade')}
+                        className="!py-8"
+                      />
+                    </td>
+                  </tr>
+                ) : filteredAssets.map((asset) => {
                   const allocation =
                     totals.totalValue > 0 ? (asset.value / totals.totalValue) * 100 : 0;
 
@@ -1748,7 +1774,12 @@ export function AssetDetailPage() {
         {/* Side Panel */}
         <aside className={styles.sidePanel}>
           {/* Market Exposure Breakdown */}
-          <div className={styles.allocationCard}>
+          <SpotlightGlareCard
+            glareOpacity={0.12}
+            enableTilt={false}
+            className="!rounded-xl !bg-[var(--bg-secondary)] !border-[var(--border-subtle)] !text-[var(--text-primary)] !shadow-none"
+          >
+          <div className={styles.allocationCard} style={{ border: 'none', background: 'transparent' }}>
             <h3 className={styles.cardTitle}>{t.assets.marketAllocation}</h3>
             <div className={styles.allocationList}>
               {marketExposure.map((item) => {
@@ -1774,9 +1805,15 @@ export function AssetDetailPage() {
               })}
             </div>
           </div>
+          </SpotlightGlareCard>
 
           {/* Top Allocations */}
-          <div className={styles.allocationCard}>
+          <SpotlightGlareCard
+            glareOpacity={0.12}
+            enableTilt={false}
+            className="!rounded-xl !bg-[var(--bg-secondary)] !border-[var(--border-subtle)] !text-[var(--text-primary)] !shadow-none"
+          >
+          <div className={styles.allocationCard} style={{ border: 'none', background: 'transparent' }}>
             <h3 className={styles.cardTitle}>{t.assets.portfolioAllocation}</h3>
             <div className={styles.allocationList}>
               {filteredAssets.slice(0, 5).map((asset, i) => {
@@ -1807,6 +1844,7 @@ export function AssetDetailPage() {
               })}
             </div>
           </div>
+          </SpotlightGlareCard>
 
           {/* Recent Activity */}
           <div className={styles.activityCard}>

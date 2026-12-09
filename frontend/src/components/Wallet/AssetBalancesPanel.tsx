@@ -3,6 +3,7 @@ import Decimal from 'decimal.js';
 import { useWalletStore, selectBalances } from '../../store/walletStore';
 import { useI18n } from '../../i18n';
 import { Icon } from '../Icon';
+import { EmptyState } from '../awesome-ui/EmptyState';
 import styles from './AssetBalancesPanel.module.css';
 
 interface AssetBalancesPanelProps {
@@ -105,16 +106,13 @@ export function AssetBalancesPanel({ onDeposit, onWithdraw }: AssetBalancesPanel
             {displayBalances.length === 0 ? (
               <tr>
                 <td colSpan={4} className={styles.emptyRow}>
-                  <div className={styles.emptyState}>
-                    <Icon name="wallet" size="lg" />
-                    <span>{t.wallet?.noAssets || 'No assets yet'}</span>
-                    <button 
-                      className={styles.depositButton}
-                      onClick={onDeposit}
-                    >
-                      {t.wallet?.depositNow || 'Deposit Now'}
-                    </button>
-                  </div>
+                  <EmptyState
+                    icon="layers"
+                    title={t.wallet?.noAssets || 'No assets yet'}
+                    actionLabel={t.wallet?.depositNow || 'Deposit Now'}
+                    onAction={onDeposit}
+                    className="!py-6"
+                  />
                 </td>
               </tr>
             ) : (

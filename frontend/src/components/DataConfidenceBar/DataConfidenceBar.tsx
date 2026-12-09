@@ -3,6 +3,7 @@ import { useMarketStore, selectConnectionStatus, selectDataConfidence, selectOrd
 import { useI18n } from '../../i18n';
 import { formatLastUpdateTime } from '../../utils/timeFormat';
 import { DiagnosticsDrawer } from './DiagnosticsDrawer';
+import { StatusIndicator, type StatusType } from '../awesome-ui/StatusIndicator';
 import { Icon } from '../Icon';
 import styles from './DataConfidenceBar.module.css';
 
@@ -82,12 +83,31 @@ export function DataConfidenceBar() {
     return `${connectionStatus.messageRate}/s`;
   };
 
+  const indicatorStatus: StatusType =
+    level === 'live'
+      ? 'online'
+      : level === 'degraded' || level === 'resyncing'
+        ? 'connecting'
+        : level === 'stale'
+          ? 'error'
+          : 'offline';
+
+  const pingMs =
+    !isClosed && connectionStatus.state === 'connected' && connectionStatus.latencyMs >= 1
+      ? Math.round(connectionStatus.latencyMs)
+      : undefined;
+
   return (
     <>
       <div className={`${styles.bar} ${styles[level]} animate-fade`}>
         <div className={styles.statusSection}>
           <div className={styles.statusInfo}>
-            <span className={styles.statusText}>{getStatusText()}</span>
+            <StatusIndicator
+              status={indicatorStatus}
+              label={getStatusText()}
+              pingMs={pingMs}
+              className="!py-0.5 !px-2 !text-[11px]"
+            />
             {reason && <span className={styles.statusReason}>{reason}</span>}
           </div>
         </div>

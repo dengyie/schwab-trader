@@ -1,8 +1,7 @@
-import { useEffect, useState, useCallback } from 'react';
-import { useNotificationStore, notification, type ToastItem } from '../../store/notificationStore';
-import { Icon } from '../Icon';
+import { useMemo } from 'react';
+import { useNotificationStore, notification } from '../../store/notificationStore';
+import { ToastStack, type ToastItem as AwesomeToastItem } from '../awesome-ui/ToastStack';
 import { useI18n } from '../../i18n';
-import styles from './Toast.module.css';
 
 // Legacy toast API for backward compatibility (will be migrated gradually)
 export const toast = {
@@ -20,72 +19,53 @@ export const toast = {
   },
 };
 
-function ToastItem({ toast, onRemove }: { toast: ToastItem; onRemove: () => void }) {
-  const { t } = useI18n();
-  const [isExiting, setIsExiting] = useState(false);
-  const duration = toast.duration ?? 4000;
-
-  const handleRemove = useCallback(() => {
-    setIsExiting(true);
-    setTimeout(onRemove, 300);
-  }, [onRemove]);
-
-  useEffect(() => {
-    const timer = setTimeout(handleRemove, duration);
-    return () => clearTimeout(timer);
-  }, [duration, handleRemove]);
-
-  const iconMap = {
-    success: 'check' as const,
-    error: 'x' as const,
-    warning: 'alert-triangle' as const,
-    info: 'info' as const,
-  };
-
-  return (
-    <div 
-      className={`${styles.toast} ${styles[toast.type]} ${isExiting ? styles.exit : ''}`}
-      role="alert"
-    >
-      <span className={styles.icon}>
-        <Icon name={iconMap[toast.type]} size="sm" />
-      </span>
-      <span className={styles.message}>{toast.message}</span>
-      <button 
-        className={styles.close}
-        onClick={handleRemove}
-        aria-label={t.common.close}
-      >
-        <Icon name="x" size="sm" />
-      </button>
-    </div>
-  );
+function resolveToastTitle(key: string, type: AwesomeToastItem['type']): string {
+  const prefix = key.split(':')[0] || '';
+  switch (prefix) {
+    case 'order': return 'Order Execution';
+    case 'oco': return 'OCO Order';
+    case 'trailing': return 'Trailing Stop';
+    case 'automation': return 'Automation';
+    case 'connection': return 'Connection';
+    default:
+      if (type === 'success') return 'Success';
+      if (type === 'error') return 'Error';
+      if (type === 'warning') return 'Warning';
+      return 'Notice';
+  }
 }
 
 export function ToastContainer() {
   const { t } = useI18n();
   const { toasts, remove, suppressedCount } = useNotificationStore();
 
-  if (toasts.length === 0 && suppressedCount === 0) return null;
+  const mappedToasts = useMemo<AwesomeToastItem[]>(() => {
+    const items: AwesomeToastItem[] = toasts.map((item) => ({
+      id: item.id,
+      title: resolveToastTitle(item.key, item.type),
+      message: item.message,
+      type: item.type,
+    }));
+    if (suppressedCount > 0) {
+      items.push({
+        id: '__suppressed__',
+        title: 'Rate Limit',
+        message: `${suppressedCount} ${t.toast?.eventsSuppressed || 'events suppressed'}`,
+        type: 'info',
+      });
+    }
+    return items;
+  }, [toasts, suppressedCount, t.toast?.eventsSuppressed]);
+
+  if (mappedToasts.length === 0) return null;
 
   return (
-    <div className={styles.container} aria-live="polite">
-      {toasts.map((t) => (
-        <ToastItem 
-          key={t.id} 
-          toast={t} 
-          onRemove={() => remove(t.id)} 
-        />
-      ))}
-      {suppressedCount > 0 && (
-        <div className={`${styles.toast} ${styles.info}`}>
-          <Icon name="info" size="sm" className={styles.icon} />
-          <span className={styles.message}>
-            {suppressedCount} {t.toast?.eventsSuppressed || 'events suppressed'}
-          </span>
-        </div>
-      )}
-    </div>
+    <ToastStack
+      toasts={mappedToasts}
+      onDismiss={(id) => {
+        if (id !== '__suppressed__') remove(id);
+      }}
+    />
   );
 }
 

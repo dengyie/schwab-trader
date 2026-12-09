@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useWalletStore } from '../store/walletStore';
 import { useI18n } from '../i18n';
 import { Icon } from '../components/Icon';
+import { StatusIndicator } from '../components/awesome-ui/StatusIndicator';
 import { useIsMobile } from '../hooks/useMediaQuery';
 import { MobileWalletPage } from './mobile';
 import {
@@ -51,12 +52,11 @@ export function WalletPage() {
             <Icon name="wallet" size="lg" />
             {t.wallet?.title || 'Wallet'}
           </h1>
-          <span 
-            className={styles.simulatedBadge}
-            title={t.wallet?.simulatedTooltip || 'This is a simulated wallet for paper trading.'}
-          >
-            {t.wallet?.simulatedBadge || 'Simulated'}
-          </span>
+          <StatusIndicator
+            status="online"
+            label={t.wallet?.simulatedBadge || 'Simulated'}
+            className="!py-1 !px-2.5 !text-[11px]"
+          />
         </div>
         
         <div className={styles.headerActions}>

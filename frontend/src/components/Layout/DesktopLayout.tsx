@@ -16,7 +16,7 @@ import { useAuthStore } from '../../store/authStore';
 import styles from './DesktopLayout.module.css';
 
 export function DesktopLayout() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const location = useLocation();
   const { isAuthenticated } = useAuthStore();
   const [cmdOpen, setCmdOpen] = useState(false);
@@ -60,13 +60,13 @@ export function DesktopLayout() {
           <button
             type="button"
             onClick={() => setCmdOpen(true)}
-            className={styles.settingsBtn}
-            style={{ width: 'auto', padding: '0 8px', gap: '6px' }}
+            className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--accent)] transition-colors text-xs"
             title="Command Palette (⌘K / Ctrl+K)"
             aria-label="Open command palette"
           >
-            <UiIcon name="search" size={14} />
-            <kbd className="font-mono text-[10px] opacity-70">⌘K</kbd>
+            <UiIcon name="search" size={13} />
+            <span className="hidden xl:inline">{locale === 'zh-CN' ? '快速搜索' : 'Search'}</span>
+            <kbd className="font-mono text-[10px] px-1 py-0.5 rounded bg-[var(--bg-tertiary)] text-[var(--text-tertiary)]">⌘K</kbd>
           </button>
           <AssetSnapshot />
           <Link 
@@ -74,7 +74,7 @@ export function DesktopLayout() {
             className={styles.settingsBtn}
             title={t.settings?.title || 'Settings'}
           >
-            <Icon name="settings" size="md" />
+            <UiIcon name="sliders" size={16} />
           </Link>
           <ShortcutsHelp />
           <SoundToggle />

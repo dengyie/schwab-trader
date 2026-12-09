@@ -2,6 +2,7 @@ import { useState, useMemo } from 'react';
 import { useWalletStore } from '../../store/walletStore';
 import { useI18n } from '../../i18n';
 import { Icon } from '../Icon';
+import { EmptyState } from '../awesome-ui/EmptyState';
 import type { LedgerFilter, LedgerType } from '../../types/wallet';
 import styles from './LedgerTable.module.css';
 
@@ -105,10 +106,11 @@ export function LedgerTable() {
 
       <div className={styles.tableWrapper}>
         {filteredLedger.length === 0 ? (
-          <div className={styles.emptyState}>
-            <Icon name="history" size="xl" />
-            <span>{t.wallet?.noRecords || 'No records yet'}</span>
-          </div>
+          <EmptyState
+            icon="clock"
+            title={t.wallet?.noRecords || 'No records yet'}
+            className="!py-10"
+          />
         ) : (
           <table className={styles.table}>
             <thead>
