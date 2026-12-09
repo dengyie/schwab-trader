@@ -1,6 +1,9 @@
 import { useMemo } from 'react';
 import { useWalletStore, selectAccount, selectBalances } from '../../store/walletStore';
+import { useTradingStore } from '../../store/tradingStore';
+import { useMarketsStore } from '../../store/marketsStore';
 import { useWatchlistStore, selectSymbols } from '../../store/watchlistStore';
+import { usdValue } from '../../utils/money';
 import { useI18n } from '../../i18n';
 import { Icon } from '../Icon';
 import { SpotlightGlareCard } from '../awesome-ui/SpotlightGlareCard';
@@ -26,6 +29,8 @@ export function AccountOverviewCard() {
   const account = useWalletStore(selectAccount);
   const balances = useWalletStore(selectBalances);
   const getTotalEquity = useWalletStore((state) => state.getTotalEquity);
+  const positions = useTradingStore((state) => state.positions);
+  const fxRates = useMarketsStore((state) => state.fxRates);
   const symbols = useWatchlistStore(selectSymbols);
   
   // Build prices map from watchlist symbols
@@ -79,31 +84,39 @@ export function AccountOverviewCard() {
       const qty = new Decimal(balance.total);
       if (qty.lte(0)) continue;
 
-      let usdValue: number;
+      let valUsd: number;
       if (balance.asset === 'USD') {
-        // Cash (USD.total = broker equity, but allocation shows cash portion first)
-        usdValue = new Decimal(balance.available).toNumber();
+        valUsd = new Decimal(balance.available).toNumber();
       } else if (balance.asset === 'USDT') {
         continue; // legacy crypto placeholder, always zero
       } else {
-        const price = prices[balance.asset];
-        if (!price) continue;
-        usdValue = qty.mul(new Decimal(price)).toNumber();
+        const pos = positions.get(balance.asset);
+        const mValUsd = pos?.marketValueUsd ? parseFloat(pos.marketValueUsd) : 0;
+        if (Number.isFinite(mValUsd) && mValUsd > 0) {
+          valUsd = mValUsd;
+        } else {
+          const price = prices[balance.asset] ?? pos?.currentPrice;
+          if (!price) continue;
+          const converted = usdValue(qty.mul(new Decimal(price)).toNumber(), pos?.currency || 'USD', fxRates);
+          if (!Number.isFinite(converted)) continue;
+          valUsd = converted;
+        }
       }
 
-      if (usdValue > 0) {
+      if (valUsd > 0) {
+        const baseKey = balance.asset.split('-')[0] || balance.asset;
         items.push({
           label: balance.asset,
-          value: (usdValue / totalEquityNum) * 100,
-          usdValue,
-          color: (ASSET_COLORS[balance.asset] || ASSET_COLORS.DEFAULT) as string,
+          value: (valUsd / totalEquityNum) * 100,
+          usdValue: valUsd,
+          color: (ASSET_COLORS[balance.asset] || ASSET_COLORS[baseKey] || ASSET_COLORS.DEFAULT) as string,
         });
       }
     }
 
     // Sort by value descending and take top 5
     return items.sort((a, b) => b.usdValue - a.usdValue).slice(0, 5);
-  }, [balances, prices, totalEquity]);
+  }, [balances, positions, prices, totalEquity, fxRates]);
 
   if (!account) {
     return null;

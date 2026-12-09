@@ -208,3 +208,70 @@ def test_stop_limit_order_matching():
     assert len(trades) == 1
     assert stop.status == OrderStatus.FILLED
     assert stop.filled_avg_price == 94.5
+
+
+def test_virtual_engine_preserves_tif_and_rejects_trailing_stop():
+    ledger = PortfolioLedger(initial_capital=10000.0)
+    engine = VirtualMatchingEngine(ledger)
+    engine.on_quote(Quote(symbol="BTC-USD", bid=95000.0, ask=95010.0, last=95005.0, market="CRYPTO", currency="USD"))
+    order = engine.submit_order(
+        symbol="BTC-USD",
+        side=OrderSide.BUY,
+        order_type=OrderType.LIMIT,
+        quantity=0.05,
+        price=94000.0,
+        time_in_force="gtc",
+    )
+    assert order.time_in_force.value == "GTC"
+
+    with pytest.raises(ValueError, match="Trailing stop"):
+        engine.submit_order(
+            symbol="BTC-USD",
+            side=OrderSide.SELL,
+            order_type=OrderType.TRAILING_STOP,
+            quantity=0.01,
+            trail_value=2.0,
+            trail_type="percent",
+        )
+
+
+def test_portfolio_ledger_preserves_subcent_crypto_precision():
+    from app.models.trading import Trade
+
+    ledger = PortfolioLedger(initial_capital=100.0)
+    ok = ledger.apply_trade(
+        Trade(
+            trade_id="trd_micro",
+            order_id="ord_micro",
+            symbol="BTC-USD",
+            side=OrderSide.BUY,
+            price=100.0,
+            quantity=0.0000001,
+            market="CRYPTO",
+            currency="USD",
+        )
+    )
+    assert ok is True
+    # $0.00001 debit must not round to $0.0000
+    assert ledger.portfolio.cash < 100.0
+    assert ledger.portfolio.positions["BTC-USD"].cost_basis_usd == pytest.approx(0.00001)
+
+
+def test_market_router_surfaces_broker_failures_instead_of_partial_portfolio():
+    from app.engine.market_router import MarketRouterBroker
+
+    ledger = PortfolioLedger(initial_capital=100000.0)
+    virtual_other = VirtualMatchingEngine(ledger)
+
+    class _DownBroker:
+        def get_portfolio(self):
+            raise ConnectionError("alpaca timeout")
+
+        def reset(self, _cap):
+            raise ConnectionError("alpaca timeout")
+
+    router = MarketRouterBroker(_DownBroker(), virtual_other)  # type: ignore[arg-type]
+    with pytest.raises(RuntimeError, match="Portfolio refresh failed"):
+        router.get_portfolio()
+    with pytest.raises(RuntimeError, match="Initial capital unavailable"):
+        router.reset(50000.0)

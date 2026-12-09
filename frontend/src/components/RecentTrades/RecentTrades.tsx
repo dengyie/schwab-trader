@@ -11,7 +11,18 @@ const TradeRow = memo(({ trade, onClick }: { trade: Trade; onClick?: (price: str
   const priceClass = isBuy ? 'price-up' : 'price-down';
 
   return (
-    <div className={styles.row} onClick={() => onClick?.(trade.price)} role="button" tabIndex={0}>
+    <div
+      className={styles.row}
+      onClick={() => onClick?.(trade.price)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onClick?.(trade.price);
+        }
+      }}
+      role="button"
+      tabIndex={0}
+    >
       <span className={`${styles.price} ${priceClass} tabular-nums`}>
         <Icon 
           name={isBuy ? 'trending-up' : 'trending-down'} 

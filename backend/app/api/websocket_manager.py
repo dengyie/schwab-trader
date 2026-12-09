@@ -41,7 +41,15 @@ class WebSocketManager:
         # leaking its symbols into the feed again (2026-11-23 second review
         # P1-2). main.py assigns a callable at import time; a bare manager
         # (tests) simply skips the feed release.
+        # Updated whenever auth/subscription sets mutate on the event loop so
+        # background worker threads can check subscriber presence lock-free.
+        self._has_subscribers: bool = False
         self.on_last_watcher_left = None
+
+    def _sync_has_subscribers(self) -> None:
+        self._has_subscribers = any(
+            self.active_connections.get(ws) for ws in self._authenticated
+        )
 
     def _notify_released(self, released: Set[str]) -> None:
         if released and self.on_last_watcher_left:
@@ -58,6 +66,7 @@ class WebSocketManager:
     def mark_authenticated(self, websocket: WebSocket) -> None:
         if websocket in self.active_connections:
             self._authenticated.add(websocket)
+            self._sync_has_subscribers()
 
     def is_authenticated(self, websocket: WebSocket) -> bool:
         return websocket in self._authenticated
@@ -68,9 +77,7 @@ class WebSocketManager:
         Background work (chart prewarming, broadcast serialisation) is only
         worth doing for a client that is actually watching something.
         """
-        return any(
-            self.active_connections.get(ws) for ws in self._authenticated
-        )
+        return self._has_subscribers
 
     async def close(self, websocket: WebSocket, code: int = 1000, reason: str = "") -> None:
         """Close and forget a connection that must be refused (e.g. bad auth)."""
@@ -106,6 +113,7 @@ class WebSocketManager:
         # instead of accumulating one float per ever-quoted symbol.
         for sym in released:
             self.last_broadcast_ts.pop(sym, None)
+        self._sync_has_subscribers()
         self._notify_released(released)
         return released
 
@@ -116,6 +124,7 @@ class WebSocketManager:
             if sym not in symbols:
                 symbols.add(sym)
                 self._symbol_refs[sym] = self._symbol_refs.get(sym, 0) + 1
+                self._sync_has_subscribers()
 
     def unsubscribe(self, websocket: WebSocket, symbol: str) -> bool:
         """Drop one watcher. Returns True when the last watcher left.
@@ -128,6 +137,7 @@ class WebSocketManager:
             symbols = self.active_connections[websocket]
             if sym in symbols:
                 symbols.discard(sym)
+                self._sync_has_subscribers()
                 refs = self._symbol_refs.get(sym, 0)
                 if refs <= 1:
                     self._symbol_refs.pop(sym, None)

@@ -71,7 +71,8 @@ export const AuthPage: React.FC = () => {
         intensity="thick"
         interactive
         glareOpacity={0.2}
-        className={`${styles.card} !bg-[#121622]/75 !border-white/10 !text-slate-100`}
+        className={`${styles.card} !bg-[#121622]/75 !border-white/10 !text-slate-100 !overflow-y-auto`}
+        contentClassName="flex flex-col flex-1"
       >
         <div className={styles.header}>
           <div className={styles.logo}>

@@ -160,7 +160,8 @@ export function WalletPage() {
       {/* Drawers */}
       <DepositDrawer 
         isOpen={depositOpen} 
-        onClose={() => setDepositOpen(false)} 
+        onClose={() => setDepositOpen(false)}
+        onAddMethod={() => setActiveTab('funding')}
       />
       <WithdrawDrawer 
         isOpen={withdrawOpen} 

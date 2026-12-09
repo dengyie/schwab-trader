@@ -6,6 +6,7 @@ import { Icon } from '../../components/Icon';
 import { MobileHeader } from '../../components/Layout';
 import { MobileActionSheet, MobileDrawer } from '../../components/mobile';
 import { useHapticFeedback } from '../../hooks/useHapticFeedback';
+import { applyThemePreference } from '../../utils/theme';
 import styles from './AccountPage.mobile.module.css';
 
 export function MobileAccountPage() {
@@ -29,14 +30,7 @@ export function MobileAccountPage() {
   const toggleTheme = (theme: 'light' | 'dark' | 'system') => {
     trigger('selection');
     updatePreferences({ theme });
-    const root = document.documentElement;
-    if (theme === 'system') {
-      const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-      root.setAttribute('data-theme', prefersDark ? 'dark' : 'light');
-    } else {
-      root.setAttribute('data-theme', theme);
-    }
-    localStorage.setItem('theme', theme);
+    applyThemePreference(theme, true);
     setShowThemeSheet(false);
   };
 

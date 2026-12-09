@@ -174,14 +174,14 @@ let leadersCache: { fetchedAt: number; payload: CryptoLeadersResponse; etag?: st
 const LEADERS_CACHE_TTL = 60000;
 
 /** 获取按市值排名的主流加密资产榜单与 7 日走势（带 ETag 缓存）。 */
-export async function fetchCryptoLeaders(): Promise<CryptoLeadersResponse | null> {
+export async function fetchCryptoLeaders(force = false): Promise<CryptoLeadersResponse | null> {
   const now = Date.now();
-  if (leadersCache && now - leadersCache.fetchedAt < LEADERS_CACHE_TTL) {
+  if (!force && leadersCache && now - leadersCache.fetchedAt < LEADERS_CACHE_TTL) {
     return leadersCache.payload;
   }
   try {
     const headers: Record<string, string> = {};
-    if (leadersCache?.etag) headers['If-None-Match'] = leadersCache.etag;
+    if (!force && leadersCache?.etag) headers['If-None-Match'] = leadersCache.etag;
     const response = await apiFetch('/market/crypto/leaders', { headers });
     if (response.status === 304 && leadersCache) {
       leadersCache = { ...leadersCache, fetchedAt: now };
@@ -202,14 +202,14 @@ let indicesCache: { fetchedAt: number; payload: GlobalIndicesResponse; etag?: st
 const INDICES_CACHE_TTL = 15000;
 
 /** 获取全市场大盘指数及交易时段时钟（带 ETag 条件请求缓存）。 */
-export async function fetchGlobalIndices(): Promise<GlobalIndicesResponse | null> {
+export async function fetchGlobalIndices(force = false): Promise<GlobalIndicesResponse | null> {
   const now = Date.now();
-  if (indicesCache && now - indicesCache.fetchedAt < INDICES_CACHE_TTL) {
+  if (!force && indicesCache && now - indicesCache.fetchedAt < INDICES_CACHE_TTL) {
     return indicesCache.payload;
   }
   try {
     const headers: Record<string, string> = {};
-    if (indicesCache?.etag) headers['If-None-Match'] = indicesCache.etag;
+    if (!force && indicesCache?.etag) headers['If-None-Match'] = indicesCache.etag;
     const response = await apiFetch('/market/indices', { headers });
     if (response.status === 304 && indicesCache) {
       indicesCache = { ...indicesCache, fetchedAt: now };

@@ -59,7 +59,12 @@ function OrderRow({ order }: { order: PaperOrder }) {
         <span className={styles.symbol}>{order.symbol.replace(/-(USD|USDT|USDC)$/i, '').replace('/USD', '').replace('USDT', '')}</span>
       </td>
       <td className={styles.numericCell}>
-        {order.price ? (parseFloat(order.price) < 1 ? parseFloat(order.price).toFixed(4) : parseFloat(order.price).toFixed(2)) : '—'}
+        {(() => {
+          if (!order.price) return '—';
+          const n = parseFloat(order.price);
+          if (!Number.isFinite(n)) return '—';
+          return n < 0.01 ? n.toFixed(6) : n < 1 ? n.toFixed(4) : n.toFixed(2);
+        })()}
       </td>
       <td className={styles.numericCell}>
         {(() => {

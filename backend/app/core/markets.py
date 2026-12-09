@@ -226,7 +226,9 @@ _SUFFIX_MARKET = {
 }
 
 # Canonical pair quotes routed to CRYPTO (must not overlap with US class-share suffixes like -B).
-_CRYPTO_QUOTES = ("USD", "USDT", "USDC", "BTC", "ETH")
+# Only USD and USD-pegged stablecoins are routed because CRYPTO settles in USD (rate 1.0).
+_CRYPTO_QUOTES = ("USD", "USDT", "USDC")
+_UNSUPPORTED_PAIR_QUOTES = frozenset({"BTC", "ETH", "BNB", "SOL", "EUR", "GBP", "XRP", "DOGE"})
 
 # A-share boards with a wider daily price band.
 _CN_WIDE_LIMIT_PREFIXES = ("688", "300", "301", "689")
@@ -327,6 +329,8 @@ def resolve_symbol(
             # Normalize USDT/USDC to Yahoo's -USD pair? Preserve explicit quote
             # for -USD/-USDT/-BTC/-ETH; BTC/USD -> BTC-USD canonical Yahoo shape.
             return SymbolRef(f"{left}-{right}", MARKETS.require("CRYPTO"))
+        if right in _UNSUPPORTED_PAIR_QUOTES or (sep == "/" and len(right) > 1):
+            return None
 
     # No suffix: the market hint decides how numeric or bare codes resolve.
     hinted = MARKETS.get(market)
@@ -412,9 +416,9 @@ _JP_TICKS: tuple[tuple[float, float], ...] = (
 
 
 _CRYPTO_TICKS: tuple[tuple[float, float], ...] = (
-    (0.01, 0.000001),
-    (1.0, 0.0001),
-    (100.0, 0.001),
+    (0.01, 0.00000001),
+    (1.0, 0.00001),
+    (100.0, 0.0001),
     (float("inf"), 0.01),
 )
 
@@ -686,15 +690,16 @@ def validate_order(
     if type_u == "STOP" and (stop_price is None or stop_price <= 0):
         raise ValueError("STOP orders require a positive stop price")
 
-    if price is not None and price > 0:
-        tick = tick_size_for(market, price)
-        steps = price / tick
-        if abs(steps - round(steps)) > 1e-6:
-            decimals = tick_decimals(tick)
-            raise ValueError(
-                f"Price must be in increments of {tick:g} "
-                f"({decimals} decimal places) for {market.code} at this level"
-            )
+    for candidate_price in (price, stop_price):
+        if candidate_price is not None and candidate_price > 0:
+            tick = tick_size_for(market, candidate_price)
+            steps = candidate_price / tick
+            if abs(steps - round(steps)) > 1e-6:
+                decimals = tick_decimals(tick)
+                raise ValueError(
+                    f"Price must be in increments of {tick:g} "
+                    f"({decimals} decimal places) for {market.code} at this level"
+                )
 
     limit_pct = price_limit_pct(market, symbol)
     if limit_pct and price and prev_close and prev_close > 0:

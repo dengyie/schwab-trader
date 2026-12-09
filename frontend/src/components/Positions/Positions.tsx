@@ -311,11 +311,11 @@ export function Positions() {
           <div key={balance.asset} className={styles.balanceItem}>
             <span className={styles.balanceAsset}>{balance.asset}</span>
             <span className={styles.balanceValue}>
-              {balance.asset === 'USDT' ? formatUSDT(balance.total) : formatCrypto(balance.total)}
+              {['USD', 'USDT', 'USDC'].includes(balance.asset) ? formatUSDT(balance.total) : formatCrypto(balance.total)}
             </span>
             {new Decimal(balance.frozen).gt(0) && (
               <span className={styles.balanceLocked}>
-                ({balance.asset === 'USDT' ? formatUSDT(balance.frozen) : formatCrypto(balance.frozen)} locked)
+                ({['USD', 'USDT', 'USDC'].includes(balance.asset) ? formatUSDT(balance.frozen) : formatCrypto(balance.frozen)} locked)
               </span>
             )}
           </div>
@@ -325,8 +325,8 @@ export function Positions() {
       <ConfirmModal
         isOpen={!!closeConfirm?.isOpen}
         title={t.positions?.confirmCloseTitle || 'Confirm Close'}
-        message={t.positions?.confirmCloseMessage || `Close all ${closeConfirm?.symbol?.replace('USDT', '')} at market price?`}
-        detail={closeConfirm ? `${formatCrypto(closeConfirm.quantity)} ${closeConfirm.symbol.replace('USDT', '')} ≈ $${closeConfirm.value.toFixed(2)}` : undefined}
+        message={t.positions?.confirmCloseMessage || `Close all ${closeConfirm?.symbol} at market price?`}
+        detail={closeConfirm ? `${formatCrypto(closeConfirm.quantity)} ${closeConfirm.symbol} ≈ $${closeConfirm.value.toFixed(2)}` : undefined}
         confirmText={t.positions?.confirmClose || 'Close Position'}
         cancelText={t.common?.cancel || 'Cancel'}
         onConfirm={confirmClosePosition}

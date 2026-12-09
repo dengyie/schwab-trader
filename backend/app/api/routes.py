@@ -29,6 +29,7 @@ from app.core.auth import require_auth
 from app.core.config import settings
 from app.core.markets import (
     MARKETS,
+    freshness_updates,
     market_clock,
     market_of,
     market_payload,
@@ -263,6 +264,7 @@ def create_api_router(broker: BaseBroker, feed: Any) -> APIRouter:
     router = APIRouter(prefix="/api")
 
     _tickers_cache: Dict[str, tuple[float, List[Dict[str, Any]]]] = {}
+    _tickers_lock = threading.Lock()
     _tickers_ttl = 5.0
 
     # client_order_id -> first accepted response payload (idempotent retry
@@ -417,6 +419,18 @@ def create_api_router(broker: BaseBroker, feed: Any) -> APIRouter:
         ref = resolve_symbol(symbol, market)
         if ref is None:
             raise HTTPException(status_code=400, detail=f"Invalid symbol: {symbol!r}")
+        if ref.market.code == "CRYPTO":
+            live_q = actual_feed.get_latest_quote(ref.symbol)
+            if live_q and live_q.last > 0:
+                return {
+                    "symbol": ref.symbol,
+                    "market": ref.market.code,
+                    "currency": live_q.currency or ref.market.currency,
+                    "exchange": "Coinbase Exchange" if live_q.source == "coinbase" else ref.market.exchange,
+                    "price": live_q.last,
+                    "previous_close": live_q.prev_close or live_q.last,
+                    "timezone": ref.market.timezone,
+                }
         meta = YahooFinanceAdapter.fetch_meta(ref.symbol)
         if not meta:
             raise HTTPException(status_code=404, detail=f"No data for {ref.symbol}")
@@ -552,19 +566,28 @@ def create_api_router(broker: BaseBroker, feed: Any) -> APIRouter:
         code = _normalize_market(market)
         market_def = MARKETS.require(code)
 
-        cached = _tickers_cache.get(code)
+        with _tickers_lock:
+            cached = _tickers_cache.get(code)
         if cached and (time.time() - cached[0] < _tickers_ttl):
             fresh: List[Dict[str, Any]] = []
             for item in cached[1]:
                 sym = item["symbol"]
                 q = actual_feed.get_latest_quote(sym)
-                current_p = q.last if (q and q.last > 0) else item["price"]
-                # A stale bid-only quote must not drag the row outside the range.
-                if not within_day_range(current_p, item.get("low24h"), item.get("high24h")):
+                if q and q.last > 0:
+                    if market_def.is_24_7 or within_day_range(q.last, item.get("low24h"), item.get("high24h")):
+                        current_p = q.last
+                    else:
+                        current_p = item["price"]
+                else:
                     current_p = item["price"]
                 prev = item.get("openPrice") or current_p
                 copy_item = dict(item)
                 copy_item["price"] = current_p
+                if market_def.is_24_7 and current_p > 0:
+                    if copy_item.get("high24h"):
+                        copy_item["high24h"] = max(copy_item["high24h"], current_p)
+                    if copy_item.get("low24h"):
+                        copy_item["low24h"] = min(copy_item["low24h"], current_p)
                 copy_item["priceChange"] = round(current_p - prev, 6)
                 copy_item["priceChangePercent"] = round(
                     ((current_p - prev) / prev * 100.0) if prev else 0.0, 2
@@ -577,7 +600,11 @@ def create_api_router(broker: BaseBroker, feed: Any) -> APIRouter:
                     if q is not None
                     else int(item.get("lastUpdated") or 0)
                 )
-                copy_item["isStale"] = bool(q.is_stale) if q is not None else False
+                copy_item["isStale"] = (
+                    bool(freshness_updates(q.timestamp, market_def).get("is_stale"))
+                    if q is not None
+                    else False
+                )
                 fresh.append(copy_item)
             return _tickers_response(response, code, fresh, if_none_match)
 
@@ -617,12 +644,15 @@ def create_api_router(broker: BaseBroker, feed: Any) -> APIRouter:
                 or (min([b.low for b in bars]) if bars else None)
             )
 
-            last_price = _pick_day_price(quote, daily, bars, low, high)
+            if market_def.is_24_7 and quote is not None and quote.last > 0:
+                last_price = float(quote.last)
+            else:
+                last_price = _pick_day_price(quote, daily, bars, low, high)
             if last_price is None:
                 # No trustworthy price: omit instead of inventing one.
                 continue
-            high = high or last_price
-            low = low or last_price
+            high = max(high, last_price) if (high and market_def.is_24_7) else (high or last_price)
+            low = min(low, last_price) if (low and market_def.is_24_7) else (low or last_price)
             # Day change is measured against the previous close, which is what
             # a watchlist row is expected to show.
             open_price = (
@@ -660,7 +690,8 @@ def create_api_router(broker: BaseBroker, feed: Any) -> APIRouter:
                 "isStale": bool(quote.is_stale) if quote is not None else False,
             })
 
-        _tickers_cache[code] = (time.time(), tickers)
+        with _tickers_lock:
+            _tickers_cache[code] = (time.time(), tickers)
         return _tickers_response(response, code, tickers, if_none_match)
 
     @router.get("/market/indices", dependencies=[Depends(require_auth)])
@@ -671,7 +702,14 @@ def create_api_router(broker: BaseBroker, feed: Any) -> APIRouter:
         """Broad-market indices & session clocks across US / HK / JP / CN / CRYPTO."""
         payload = get_global_indices(actual_feed)
         body = json.dumps(
-            payload["indices"], sort_keys=True, separators=(",", ":"), default=str
+            {
+                "indices": payload["indices"],
+                "crypto_macro": payload.get("crypto_macro"),
+                "sessions": {k: (v.get("session"), v.get("is_open")) for k, v in (payload.get("clocks") or {}).items()},
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
         )
         etag = f'W/"indices-{hashlib.sha1(body.encode()).hexdigest()[:16]}"'
         headers = {
@@ -691,7 +729,10 @@ def create_api_router(broker: BaseBroker, feed: Any) -> APIRouter:
         """Top tradable cryptocurrencies by market cap + 7d sparklines & macro."""
         payload = get_crypto_leaders()
         body = json.dumps(
-            payload["leaders"], sort_keys=True, separators=(",", ":"), default=str
+            {"leaders": payload["leaders"], "macro": payload.get("macro")},
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
         )
         etag = f'W/"crypto-leaders-{hashlib.sha1(body.encode()).hexdigest()[:16]}"'
         headers = {

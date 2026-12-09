@@ -13,6 +13,7 @@ import { useIsMobile } from '../../hooks/useMediaQuery';
 import { useI18n } from '../../i18n';
 import { Icon } from '../Icon';
 import { prependOlderSegment, keepHistoryAheadOfWindow } from '../../services/klineMerge';
+import { priceDecimalsFor, formatPriceByDecimals } from '../../utils/money';
 import styles from './PriceChart.module.css';
 
 export type ChartType = 'line' | 'candlestick';
@@ -841,6 +842,11 @@ export function PriceChart() {
 
     // 创建新 series
     try {
+      const lastClose = klines[klines.length - 1]?.close;
+      const prec = priceDecimalsFor(lastClose);
+      mainSeriesRef.current.applyOptions({
+        priceFormat: { type: 'price', precision: prec, minMove: Number((10 ** -prec).toFixed(prec)) },
+      });
       if (chartType === 'line') {
         mainSeriesRef.current = chart.addSeries(LineSeries, {
           color: CHART_COLORS.accent,
@@ -864,6 +870,11 @@ export function PriceChart() {
 
       // 立即填充已有数据，并平滑保留用户的缩放视图区间
       if (klinesRef.current.length > 0) {
+        const lastClose = klinesRef.current[klinesRef.current.length - 1]?.close;
+        const prec = priceDecimalsFor(lastClose);
+        mainSeriesRef.current.applyOptions({
+          priceFormat: { type: 'price', precision: prec, minMove: Number((10 ** -prec).toFixed(prec)) },
+        });
         const prevRange = chart.timeScale().getVisibleLogicalRange();
         if (chartType === 'line') {
           mainSeriesRef.current.setData(klinesRef.current.map(k => ({ time: k.time, value: k.close })));
@@ -902,6 +913,11 @@ export function PriceChart() {
     if (!mainSeriesRef.current || !chartReady || klines.length === 0) return;
 
     try {
+      const lastClose = klines[klines.length - 1]?.close;
+      const prec = priceDecimalsFor(lastClose);
+      mainSeriesRef.current.applyOptions({
+        priceFormat: { type: 'price', precision: prec, minMove: Number((10 ** -prec).toFixed(prec)) },
+      });
       if (chartType === 'line') {
         mainSeriesRef.current.setData(klines.map(k => ({ time: k.time, value: k.close })));
       } else {
@@ -1409,7 +1425,7 @@ export function PriceChart() {
             {priceInfo && (
               <>
                 <span className={styles.currentPrice}>
-                  {priceInfo.current.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  {formatPriceByDecimals(priceInfo.current, priceDecimalsFor(priceInfo.current))}
                 </span>
                 <span className={`${styles.priceChange} ${priceInfo.change >= 0 ? styles.up : styles.down}`}>
                   {priceInfo.change >= 0 ? '+' : ''}{priceInfo.changePercent.toFixed(2)}%
@@ -1422,18 +1438,18 @@ export function PriceChart() {
           <div className={styles.ohlcData}>
             {crosshairData ? (
               <>
-                <span className={styles.ohlcItem}><label>O</label>{crosshairData.open.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
-                <span className={styles.ohlcItem}><label>H</label>{crosshairData.high.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
-                <span className={styles.ohlcItem}><label>L</label>{crosshairData.low.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                <span className={styles.ohlcItem}><label>O</label>{formatPriceByDecimals(crosshairData.open, priceDecimalsFor(crosshairData.open))}</span>
+                <span className={styles.ohlcItem}><label>H</label>{formatPriceByDecimals(crosshairData.high, priceDecimalsFor(crosshairData.high))}</span>
+                <span className={styles.ohlcItem}><label>L</label>{formatPriceByDecimals(crosshairData.low, priceDecimalsFor(crosshairData.low))}</span>
                 <span className={`${styles.ohlcItem} ${crosshairData.change >= 0 ? styles.up : styles.down}`}>
-                  <label>C</label>{crosshairData.close.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  <label>C</label>{formatPriceByDecimals(crosshairData.close, priceDecimalsFor(crosshairData.close))}
                 </span>
                 <span className={styles.ohlcItem}><label>V</label>{(crosshairData.volume / 1000).toFixed(2)}K</span>
               </>
             ) : priceInfo && (
               <>
-                <span className={styles.ohlcItem}><label>{isMobile ? 'H' : (t.chart?.dayHigh ?? 'Day High')}</label>{priceInfo.high.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
-                <span className={styles.ohlcItem}><label>{isMobile ? 'L' : (t.chart?.dayLow ?? 'Day Low')}</label>{priceInfo.low.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                <span className={styles.ohlcItem}><label>{isMobile ? 'H' : (t.chart?.dayHigh ?? 'Day High')}</label>{formatPriceByDecimals(priceInfo.high, priceDecimalsFor(priceInfo.high))}</span>
+                <span className={styles.ohlcItem}><label>{isMobile ? 'L' : (t.chart?.dayLow ?? 'Day Low')}</label>{formatPriceByDecimals(priceInfo.low, priceDecimalsFor(priceInfo.low))}</span>
                 {!isMobile && (
                   <>
                     <span className={styles.ohlcItem}><label>{t.chart?.dayVol ?? 'Day Vol'}</label>{(priceInfo.volume / 1000000).toFixed(2)}M</span>

@@ -13,9 +13,10 @@ interface NavItem {
 }
 
 const navItems: NavItem[] = [
+  { path: '/overview', icon: 'layout', labelKey: 'overview', fallback: 'Overview' },
   { path: '/markets', icon: 'bar-chart-3', labelKey: 'markets', fallback: 'Markets' },
-  { path: '/orders', icon: 'layers', labelKey: 'orders', fallback: 'Orders' },
   { path: '/trade', icon: 'arrow-up-down', labelKey: 'trade', fallback: 'Trade', isCenter: true },
+  { path: '/orders', icon: 'layers', labelKey: 'orders', fallback: 'Orders' },
   { path: '/wallet', icon: 'wallet', labelKey: 'wallet', fallback: 'Wallet' },
   { path: '/settings', icon: 'user', labelKey: 'account', fallback: 'Account' },
 ];

@@ -35,6 +35,7 @@ from app.models.trading import (
     OrderSide,
     OrderStatus,
     OrderType,
+    TimeInForce,
     Trade,
     Quote,
     Position,
@@ -307,8 +308,17 @@ class VirtualMatchingEngine(BaseBroker):
         trail_type: Optional[str] = None,
         time_in_force: Optional[str] = None,
     ) -> Order:
-        # The virtual engine has no expiry semantics — time_in_force is
-        # accepted for signature parity and ignored.
+        if order_type == OrderType.TRAILING_STOP:
+            raise ValueError("Trailing stop orders are not supported on this venue")
+
+        tif_str = (time_in_force or "DAY").strip().upper()
+        try:
+            tif = TimeInForce(tif_str)
+        except ValueError as exc:
+            raise ValueError(
+                f"Unsupported time_in_force {time_in_force!r} for virtual broker"
+            ) from exc
+
         ref = resolve_symbol(symbol)
         if ref is None:
             raise ValueError(f"Invalid symbol: {symbol!r}")
@@ -358,6 +368,7 @@ class VirtualMatchingEngine(BaseBroker):
                 quantity=norm_qty,
                 price=price,
                 stop_price=stop_price,
+                time_in_force=tif,
                 status=OrderStatus.PENDING,
                 created_at=utc_now(),
                 updated_at=utc_now(),

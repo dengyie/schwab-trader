@@ -136,6 +136,8 @@ export type DataConfidenceLevel = 'live' | 'degraded' | 'resyncing' | 'stale' | 
  * is_open === null means the clock is unknown (fetch failed).
  */
 export interface MarketClock {
+  market?: string;
+  session?: string;
   is_open: boolean | null;
   next_open: string | null;
   next_close: string | null;

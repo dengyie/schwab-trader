@@ -7,7 +7,8 @@ import { SpotlightGlareCard } from '../components/awesome-ui/SpotlightGlareCard'
 import { EmptyState } from '../components/awesome-ui/EmptyState';
 import { AnimatedCounter } from '../components/awesome-ui/AnimatedCounter';
 import { StatusIndicator } from '../components/awesome-ui/StatusIndicator';
-import { formatMoney } from '../utils/money';
+import { currencySymbol, formatMoney, priceDecimalsFor, usdValue } from '../utils/money';
+import { marketCodeOfSymbol, useMarketsStore } from '../store/marketsStore';
 import { useWatchlistStore } from '../store/watchlistStore';
 import { useInViewOnce } from '../hooks/useInViewOnce';
 import { useIsMobile } from '../hooks/useMediaQuery';
@@ -17,7 +18,6 @@ import {
   fetchSparkline,
   deriveIndicators,
   formatVolume,
-  formatPrice,
   parseSymbol,
   type MarketTicker,
   type MarketSparkline,
@@ -75,6 +75,9 @@ export function MarketsPage() {
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
 
   const { favorites, toggleFavorite, addSymbol, setSelectedSymbol } = useWatchlistStore();
+  const marketDefs = useMarketsStore((s) => s.markets);
+  const setActiveMarket = useMarketsStore((s) => s.setActiveMarket);
+  const fxRates = useMarketsStore((s) => s.fxRates);
 
   const loadData = useCallback(async (isInitial = false) => {
     try {
@@ -137,6 +140,12 @@ export function MarketsPage() {
       return matchesSearch && m.ticker;
     });
 
+    const volumeUsdOf = (tk: MarketTicker | undefined | null): number => {
+      if (!tk) return 0;
+      const v = usdValue(tk.quoteVolume24h, tk.currency, fxRates);
+      return Number.isFinite(v) ? v : tk.quoteVolume24h;
+    };
+
     // Apply category filter
     switch (category) {
       case 'Favorites':
@@ -149,10 +158,9 @@ export function MarketsPage() {
         filtered = filtered.filter(m => (m.ticker?.priceChangePercent ?? 0) < 0);
         break;
       case 'High Volume':
-        // Top quintile by quote volume, never fewer than five, so a small
-        // catalog still has a meaningful "busiest" tab.
+        // Top quintile by FX-normalized USD quote volume, never fewer than five.
         const sortedByVol = [...filtered].sort((a, b) => 
-          (b.ticker?.quoteVolume24h ?? 0) - (a.ticker?.quoteVolume24h ?? 0)
+          volumeUsdOf(b.ticker) - volumeUsdOf(a.ticker)
         );
         const topCount = Math.max(Math.min(5, sortedByVol.length), Math.floor(sortedByVol.length * 0.2));
         const topSymbols = new Set(sortedByVol.slice(0, topCount).map(m => m.symbol));
@@ -169,19 +177,24 @@ export function MarketsPage() {
     // Sort
     return filtered.sort((a, b) => {
       if (!a.ticker || !b.ticker) return 0;
-      const vA = a.ticker[sortField] as number;
-      const vB = b.ticker[sortField] as number;
+      const vA = sortField === 'quoteVolume24h' ? volumeUsdOf(a.ticker) : (a.ticker[sortField] as number);
+      const vB = sortField === 'quoteVolume24h' ? volumeUsdOf(b.ticker) : (b.ticker[sortField] as number);
       return sortOrder === 'desc' ? vB - vA : vA - vB;
     });
-  }, [markets, searchTerm, category, favorites, sortField, sortOrder, marketScope]);
+  }, [markets, searchTerm, category, favorites, sortField, sortOrder, marketScope, fxRates]);
 
   const stats = useMemo(() => {
+    const volumeUsdOf = (tk: MarketTicker | undefined | null): number => {
+      if (!tk) return 0;
+      const v = usdValue(tk.quoteVolume24h, tk.currency, fxRates);
+      return Number.isFinite(v) ? v : 0;
+    };
     const active = markets.filter(m => m.ticker);
     const gainers = active.filter(m => (m.ticker?.priceChangePercent ?? 0) > 0);
     const losers = active.filter(m => (m.ticker?.priceChangePercent ?? 0) < 0);
     const neutral = active.length - gainers.length - losers.length;
     const volatile = active.filter(m => Math.abs(m.ticker?.priceChangePercent ?? 0) >= 5);
-    const totalVol = active.reduce((acc, m) => acc + (m.ticker?.quoteVolume24h ?? 0), 0);
+    const totalVol = active.reduce((acc, m) => acc + volumeUsdOf(m.ticker), 0);
     const avgChange = active.length > 0 
       ? active.reduce((acc, m) => acc + (m.ticker?.priceChangePercent ?? 0), 0) / active.length 
       : 0;
@@ -202,7 +215,7 @@ export function MarketsPage() {
     const volumeLeader = active.length > 0 ? active.reduce((best, current) => {
       if (!best?.ticker) return current;
       if (!current?.ticker) return best;
-      return current.ticker.quoteVolume24h > best.ticker.quoteVolume24h ? current : best;
+      return volumeUsdOf(current.ticker) > volumeUsdOf(best.ticker) ? current : best;
     }, active[0]) : null;
     
     return { 
@@ -217,10 +230,11 @@ export function MarketsPage() {
       volumeLeader, 
       totalPairs: active.length 
     };
-  }, [markets]);
+  }, [markets, fxRates]);
 
   const handleSelect = (symbol: string) => {
     const { base, quote } = parseSymbol(symbol);
+    setActiveMarket(marketCodeOfSymbol(symbol, marketDefs));
     addSymbol({ symbol, baseAsset: base, quoteAsset: quote });
     setSelectedSymbol(symbol);
     navigate('/trade');
@@ -262,21 +276,21 @@ export function MarketsPage() {
             <div className={styles.legendItem}>
               <span className={styles.legendDot} style={{ background: 'var(--color-price-up)' }} />
               <span className={styles.legendValue}>
-                {stats.up > 0 ? <AnimatedCounter key={stats.up} target={stats.up} duration={600} /> : 0}
+                {stats.up > 0 ? <AnimatedCounter target={stats.up} duration={600} /> : 0}
               </span>
               <span className={styles.legendLabel}>Gainers</span>
             </div>
             <div className={styles.legendItem}>
               <span className={styles.legendDot} style={{ background: 'var(--text-tertiary)' }} />
               <span className={styles.legendValue}>
-                {stats.neutral > 0 ? <AnimatedCounter key={stats.neutral} target={stats.neutral} duration={600} /> : 0}
+                {stats.neutral > 0 ? <AnimatedCounter target={stats.neutral} duration={600} /> : 0}
               </span>
               <span className={styles.legendLabel}>Neutral</span>
             </div>
             <div className={styles.legendItem}>
               <span className={styles.legendDot} style={{ background: 'var(--color-price-down)' }} />
               <span className={styles.legendValue}>
-                {stats.down > 0 ? <AnimatedCounter key={stats.down} target={stats.down} duration={600} /> : 0}
+                {stats.down > 0 ? <AnimatedCounter target={stats.down} duration={600} /> : 0}
               </span>
               <span className={styles.legendLabel}>Decliners</span>
             </div>
@@ -329,7 +343,13 @@ export function MarketsPage() {
                   +{stats.topGainer.ticker.priceChangePercent.toFixed(2)}%
                 </span>
                 <span className={styles.priceValue}>
-                  ${formatPrice(stats.topGainer.ticker.price)}
+                  {formatMoney(stats.topGainer.ticker.price, stats.topGainer.ticker.currency, {
+                    decimals: priceDecimalsFor(
+                      stats.topGainer.ticker.price,
+                      stats.topGainer.ticker.currency,
+                      stats.topGainer.ticker.market === 'CRYPTO',
+                    ),
+                  })}
                 </span>
               </div>
             </div>
@@ -359,7 +379,7 @@ export function MarketsPage() {
               </div>
               <div className={styles.assetMetrics}>
                 <span className={styles.volumeValue}>
-                  ${formatVolume(stats.volumeLeader.ticker.quoteVolume24h)}
+                  {currencySymbol(stats.volumeLeader.ticker.currency)}{formatVolume(stats.volumeLeader.ticker.quoteVolume24h)}
                 </span>
                 <span className={`${styles.priceValue} ${(stats.volumeLeader.ticker.priceChangePercent ?? 0) >= 0 ? 'price-up' : 'price-down'}`}>
                   {stats.volumeLeader.ticker.priceChangePercent > 0 ? '+' : ''}{stats.volumeLeader.ticker.priceChangePercent.toFixed(2)}%
@@ -489,7 +509,11 @@ export function MarketsPage() {
                     <td className="tabular-nums font-medium">
                       {m.ticker
                         ? formatMoney(m.ticker.price, m.ticker.currency, {
-                            decimals: m.ticker.price > 0 && m.ticker.price < 1 ? 4 : undefined,
+                            decimals: priceDecimalsFor(
+                              m.ticker.price,
+                              m.ticker.currency,
+                              m.ticker.market === 'CRYPTO',
+                            ),
                           })
                         : '---'}
                     </td>
@@ -549,7 +573,17 @@ export function MarketsPage() {
                       {m.ticker ? `${m.ticker.priceChangePercent > 0 ? '+' : ''}${m.ticker.priceChangePercent.toFixed(2)}%` : '---'}
                     </span>
                   </div>
-                  <div className={styles.cardPrice}>{m.ticker ? formatMoney(m.ticker.price, m.ticker.currency) : '---'}</div>
+                  <div className={styles.cardPrice}>
+                    {m.ticker
+                      ? formatMoney(m.ticker.price, m.ticker.currency, {
+                          decimals: priceDecimalsFor(
+                            m.ticker.price,
+                            m.ticker.currency,
+                            m.ticker.market === 'CRYPTO',
+                          ),
+                        })
+                      : '---'}
+                  </div>
                   <div className={styles.cardChart}>
                     <LazySparkline
                       symbol={m.symbol}
@@ -562,7 +596,9 @@ export function MarketsPage() {
                     />
                   </div>
                   <div className={styles.cardFooter}>
-                    <span className="text-secondary">Vol: {m.ticker ? formatVolume(m.ticker.quoteVolume24h) : '---'}</span>
+                    <span className="text-secondary">
+                      Vol: {m.ticker ? `${currencySymbol(m.ticker.currency)}${formatVolume(m.ticker.quoteVolume24h)}` : '---'}
+                    </span>
                     <button className={styles.miniTradeBtn}>Trade</button>
                   </div>
                 </SpotlightGlareCard>

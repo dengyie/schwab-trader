@@ -59,6 +59,9 @@ class MarketRouterBroker(BaseBroker):
                 portfolios.append(broker.get_portfolio())
             except Exception as exc:
                 logger.warning("Portfolio refresh failed for %s: %s", type(broker).__name__, exc)
+                raise RuntimeError(
+                    f"Portfolio refresh failed for {type(broker).__name__}: {exc}"
+                ) from exc
 
         if not portfolios:
             raise RuntimeError("No broker reported a portfolio")
@@ -173,7 +176,9 @@ class MarketRouterBroker(BaseBroker):
                 weights.append(max(0.0, float(broker.get_portfolio().initial_capital)))
             except Exception as exc:
                 logger.warning("Initial capital unavailable for %s: %s", type(broker).__name__, exc)
-                weights.append(0.0)
+                raise RuntimeError(
+                    f"Initial capital unavailable for {type(broker).__name__}: {exc}"
+                ) from exc
 
         total_weight = sum(weights)
         if total_weight <= 0:
@@ -184,11 +189,15 @@ class MarketRouterBroker(BaseBroker):
         shares = [round(initial_capital * weight / total_weight, 2) for weight in weights]
         shares[-1] = round(initial_capital - sum(shares[:-1]), 2)
 
+        failures: List[str] = []
         for broker, share in zip(brokers, shares):
             try:
                 broker.reset(share)
             except Exception as exc:
                 logger.warning("Reset failed for %s: %s", type(broker).__name__, exc)
+                failures.append(f"{type(broker).__name__}: {exc}")
+        if failures:
+            raise RuntimeError("Account reset failed: " + "; ".join(failures))
 
     def get_fx_rates(self) -> dict:
         """USD-per-unit rates for every currency the account can hold."""

@@ -1821,6 +1821,8 @@ class AlpacaMarketFeedService:
         for sym in sorted(self.symbols):
             seen[sym.upper()] = sym.upper()
         for market in MARKETS.all():
+            if market.code == "CRYPTO":
+                continue
             for sym in market.catalog:
                 seen.setdefault(sym.upper(), sym.upper())
         return list(seen.values())

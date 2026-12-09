@@ -67,12 +67,11 @@ class MultiMarketFeed:
     def decorate_quote(self, quote: Optional[Quote]) -> Optional[Quote]:
         """Broadcast-path decoration entry point (see main.on_feed_quote).
 
-        Only the US (Alpaca) feed attaches consolidated daily context; the
-        Yahoo feed has no daily-stats sweep to decorate with. Delegating here
-        keeps the wrapper main.py quotes through wire-compatible with the
-        bare Alpaca feed it replaced (2026-11-23 fix: broadcasts crashed with
-        AttributeError when websocket clients were connected).
+        Only US quotes go through Alpaca's spread guard & consolidated daily
+        stats; CRYPTO / intl quotes already carry their own venue fields.
         """
+        if quote is not None and quote.market != self._us_code:
+            return quote
         if hasattr(self._us, "decorate_quote"):
             return self._us.decorate_quote(quote)
         return quote

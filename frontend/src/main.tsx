@@ -3,13 +3,12 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import { App } from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { initTheme } from './utils/theme';
 import './styles/global.css';
 import './index.css';
 
-// Set initial theme before React renders
-const initialTheme = localStorage.getItem('theme') ?? 'dark';
-document.documentElement.setAttribute('data-theme', initialTheme);
-document.documentElement.classList.toggle('dark', initialTheme === 'dark');
+// Resolve light/dark/system before first paint and track OS changes
+initTheme();
 
 const rootElement = document.getElementById('root');
 if (!rootElement) {

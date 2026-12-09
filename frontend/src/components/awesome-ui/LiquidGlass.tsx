@@ -33,6 +33,7 @@ export interface LiquidGlassProps {
    */
   glareOpacity?: number;
   className?: string;
+  contentClassName?: string;
   style?: React.CSSProperties;
   onClick?: (e: React.MouseEvent<HTMLDivElement>) => void;
 }
@@ -46,6 +47,7 @@ export const LiquidGlass: React.FC<LiquidGlassProps> = ({
   maxTilt = 4,
   glareOpacity = 0.35,
   className = "",
+  contentClassName = "",
   style,
   onClick,
 }) => {
@@ -112,7 +114,7 @@ export const LiquidGlass: React.FC<LiquidGlassProps> = ({
       onPointerLeave={handlePointerLeave}
       onClick={onClick}
       style={style}
-      className={`liquid-glass-pane group relative overflow-hidden text-[#1d1d1f] dark:text-[#f5f5f7] select-none transition-all duration-300 ${variantClasses} ${intensityClasses}
+      className={`liquid-glass-pane group relative overflow-hidden text-[#1d1d1f] dark:text-[#f5f5f7] transition-all duration-300 ${variantClasses} ${intensityClasses}
         bg-white/65 dark:bg-[#16181d]/65
         contrast-more:bg-white contrast-more:dark:bg-[#16181d] contrast-more:backdrop-blur-none
         motion-reduce:transform-none motion-reduce:transition-none
@@ -142,7 +144,7 @@ export const LiquidGlass: React.FC<LiquidGlassProps> = ({
       />
 
       {/* Content wrapper */}
-      <div className="relative z-0 h-full w-full">{children}</div>
+      <div className={`relative z-0 min-h-full w-full ${contentClassName}`}>{children}</div>
     </div>
   );
 };

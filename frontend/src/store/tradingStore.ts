@@ -172,7 +172,14 @@ const customStorage = {
 const previousPrices = new Map<string, string>();
 
 function normalizeSymbol(symbol: string): string {
-  return symbol.replace('/USD', '').replace('USDT', '');
+  const upper = symbol.trim().toUpperCase().replace('/', '-');
+  if (upper.endsWith('-USD') || upper.endsWith('-USDT') || upper.endsWith('-USDC')) {
+    return upper;
+  }
+  if (upper.length > 4 && upper.endsWith('USDT') && !upper.includes('-')) {
+    return `${upper.slice(0, -4)}-USD`;
+  }
+  return upper;
 }
 
 /**
@@ -363,7 +370,7 @@ export const useTradingStore = create<TradingState>()(
                 symbol: normalizeSymbol(order.symbol),
                 side: order.side.toUpperCase(),
                 order_type: backendType(order.type),
-                quantity: Math.trunc(parseFloat(order.quantity)),
+                quantity: parseFloat(order.quantity),
                 price: (order.type === 'limit' || order.type === 'take_profit_limit' || order.type === 'stop_limit') && order.price
                   ? parseFloat(order.price)
                   : undefined,

@@ -20,11 +20,11 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
 }) => {
   return (
     <div className={`flex flex-col items-center justify-center text-center px-6 py-12 ${className}`}>
-      <div className="p-3 rounded-2xl bg-zinc-100 dark:bg-zinc-800 text-zinc-400 dark:text-zinc-500 mb-4">
+      <div className="p-3 rounded-2xl bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 mb-4">
         <UiIcon name={icon} size={24} />
       </div>
       <div className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{title}</div>
-      {description && <div className="mt-1 text-xs text-zinc-400 dark:text-zinc-500 max-w-xs">{description}</div>}
+      {description && <div className="mt-1 text-xs text-zinc-600 dark:text-zinc-400 max-w-xs">{description}</div>}
       {actionLabel && (
         <button
           type="button"

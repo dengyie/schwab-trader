@@ -464,4 +464,54 @@ describe('unconfirmed order reconciliation', () => {
     expect(orders[0].clientOrderId).toBe('client-uuid-777');
     expect(orders[0].status).not.toBe('rejected');
   });
+
+  it('preserves fractional crypto quantity and canonical -USDT/slash pairs on submit', async () => {
+    useMarketsStore.setState({
+      markets: [{
+        code: 'CRYPTO',
+        name: 'Cryptocurrency',
+        currency: 'USD',
+        timezone: 'UTC',
+        exchange: '24/7 Spot',
+        sessions: [{ start: '00:00', end: '23:59' }],
+        lot_size: 1,
+        settlement: 'T+0',
+        suffix: '-USD',
+        price_limit_pct: null,
+        decimals: 2,
+        is_24_7: true,
+        supports_fractional: true,
+        qty_decimals: 8,
+        catalog: ['BTC-USD', 'ETH-USD'],
+      }] as any,
+      status: 'ready',
+    });
+
+    useTradingStore.getState().createOrder({
+      symbol: 'BTC/USD',
+      side: 'buy',
+      type: 'market',
+      quantity: '0.0525',
+    }, '95000');
+
+    await Promise.resolve();
+    const post1 = requested.find((r) => r.url.endsWith('/orders') && r.method === 'POST');
+    expect(post1).toBeDefined();
+    expect(post1!.body.symbol).toBe('BTC-USD');
+    expect(post1!.body.quantity).toBeCloseTo(0.0525, 8);
+
+    useTradingStore.getState().createOrder({
+      symbol: 'ETH-USDT',
+      side: 'buy',
+      type: 'limit',
+      quantity: '1.25',
+      price: '3200',
+    });
+
+    await Promise.resolve();
+    const posts = requested.filter((r) => r.url.endsWith('/orders') && r.method === 'POST');
+    expect(posts).toHaveLength(2);
+    expect(posts[1]!.body.symbol).toBe('ETH-USDT');
+    expect(posts[1]!.body.quantity).toBeCloseTo(1.25, 8);
+  });
 });

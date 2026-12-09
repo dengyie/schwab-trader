@@ -114,3 +114,24 @@ def test_fractional_crypto_roundtrip():
     assert sell.filled_quantity == 0.05
     pos_after = ledger.get_position("BTC-USD")
     assert pos_after is not None and pos_after.quantity == 0.0
+
+
+def test_crypto_leaders_failure_applies_cooldown(monkeypatch):
+    from app.core.config import settings
+    from app.engine.market_indices import clear_indices_cache, get_crypto_leaders
+
+    clear_indices_cache()
+    monkeypatch.setattr(settings, "intl_market_data_enabled", True)
+    calls = {"n": 0}
+
+    def failing_fetch():
+        calls["n"] += 1
+        return None
+
+    monkeypatch.setattr("app.engine.market_indices._fetch_crypto_leaders_raw", failing_fetch)
+    monkeypatch.setattr("app.engine.market_indices._fetch_crypto_macro_raw", lambda: None)
+
+    get_crypto_leaders()
+    get_crypto_leaders()
+    assert calls["n"] == 1
+

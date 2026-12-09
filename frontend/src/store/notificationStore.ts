@@ -39,6 +39,7 @@ interface NotificationState {
   /** Withdraw every toast carrying this key — e.g. retract the optimistic
    * "order submitted" toast once the venue rejects the order (F5). */
   removeByKey: (key: ToastKey) => void;
+  dismissSuppressed: () => void;
   clear: () => void;
 }
 
@@ -130,6 +131,13 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
   clear: () => {
     set({
       toasts: [],
+      suppressedCount: 0,
+      lastSuppressedMessage: null,
+    });
+  },
+
+  dismissSuppressed: () => {
+    set({
       suppressedCount: 0,
       lastSuppressedMessage: null,
     });

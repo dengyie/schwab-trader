@@ -64,11 +64,16 @@ class CryptoFeedService:
         self._active: Dict[str, float] = {}
         self._on_demand: Dict[str, float] = {}
         self._fetched_at: Dict[str, float] = {}
+        self._book_fetched_at: Dict[str, float] = {}
+        self._trades_fetched_at: Dict[str, float] = {}
         self._stats_fetched_at: Dict[str, float] = {}
+        self._on_demand_polled_at: Dict[str, float] = {}
         self._coinbase_unsupported_at: Dict[str, float] = {}
+        self._backoff_until: float = 0.0
         self._lock = threading.RLock()
         self._enabled = enabled
         self._running = False
+        self._stopped = False
         self._task: Optional[asyncio.Task] = None
 
         self.latest_quotes: Dict[str, Quote] = {}
@@ -95,6 +100,7 @@ class CryptoFeedService:
         self.depth_listeners: List[Callable[[str, Dict[str, Any]], None]] = []
 
         self._http_errors = {"count": 0, "consecutive": 0, "last_ts": 0.0}
+        self._http_errors_lock = threading.Lock()
 
     # -- HTTP client ------------------------------------------------------
     def _get_client(self) -> httpx.Client:
@@ -112,10 +118,11 @@ class CryptoFeedService:
 
     @staticmethod
     def _coinbase_product(symbol: str) -> str:
-        """Map canonical ``BTC-USD`` / ``BTC-USDT`` to Coinbase spot id ``BTC-USD``."""
+        """Map canonical ``BTC-USD`` / ``BTC-USDT`` / ``BTC-USDC`` to Coinbase spot ``BTC-USD``."""
         upper = symbol.upper().replace("/", "-")
-        if upper.endswith("-USDT"):
-            return upper[:-1]
+        for stable in ("-USDT", "-USDC"):
+            if upper.endswith(stable):
+                return f"{upper[:-len(stable)]}-USD"
         return upper
 
     # -- introspection ----------------------------------------------------
@@ -165,8 +172,8 @@ class CryptoFeedService:
         self._touch(ref.symbol)
         with self._lock:
             cached = self._latest_books.get(ref.symbol)
-            fetched_at = self._fetched_at.get(ref.symbol, 0.0)
-        if cached and time.time() - fetched_at < self.CACHE_SECONDS * 2:
+            book_fetched_at = self._book_fetched_at.get(ref.symbol, 0.0)
+        if cached and time.time() - book_fetched_at < self.CACHE_SECONDS * 2:
             return dict(cached)
         if not self._enabled:
             return dict(cached) if cached else None
@@ -182,10 +189,11 @@ class CryptoFeedService:
         self._touch(ref.symbol)
         with self._lock:
             buf = self._recent_trades.get(ref.symbol)
-            if buf:
+            trades_fetched_at = self._trades_fetched_at.get(ref.symbol, 0.0)
+            if buf and time.time() - trades_fetched_at < self.CACHE_SECONDS * 2:
                 return [t.model_copy(deep=True) for t in buf]
         if not self._enabled:
-            return []
+            return [t.model_copy(deep=True) for t in buf] if buf else []
         self._fetch_and_store(ref.symbol, include_depth=False, include_trades=True)
         with self._lock:
             buf = self._recent_trades.get(ref.symbol)
@@ -200,7 +208,7 @@ class CryptoFeedService:
             return dict(stats) if stats else {}
 
     def ensure_daily_stats(
-        self, market: Optional[str] = None, symbols: Optional[List[str]] = None
+        self, symbols: Optional[List[str]] = None, market: Optional[str] = None
     ) -> None:
         if not self._enabled:
             return
@@ -209,19 +217,44 @@ class CryptoFeedService:
         with self._lock:
             stale = [
                 sym for sym in targets
-                if sym not in self._stats_fetched_at
-                or (now - self._stats_fetched_at[sym] >= self.STATS_TTL_SECONDS)
+                if not self._is_coinbase_unsupported(sym)
+                and (
+                    sym not in self._stats_fetched_at
+                    or (now - self._stats_fetched_at[sym] >= self.STATS_TTL_SECONDS)
+                )
             ]
-        for sym in stale[:8]:
+        if not stale:
+            return
+        if len(stale) == 1:
             try:
-                self._refresh_stats_only(sym)
+                self._refresh_stats_only(stale[0])
             except Exception:
                 pass
+            return
+        pool = ThreadPoolExecutor(
+            max_workers=min(self.POLL_CONCURRENCY, len(stale)),
+            thread_name_prefix="crypto-stats",
+        )
+        try:
+            futures = [pool.submit(self._refresh_stats_only, sym) for sym in stale]
+            for fut in futures:
+                try:
+                    fut.result(timeout=6.0)
+                except Exception:
+                    pass
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
 
     def _refresh_stats_only(self, symbol: str) -> None:
         cb_id = self._coinbase_product(symbol)
         client = self._get_client()
         resp = client.get(f"{self.COINBASE_BASE}/products/{cb_id}/stats")
+        if resp.status_code == 404:
+            # Avoid hammering Coinbase /stats every poll for unsupported pairs (e.g. BNB-USD).
+            with self._lock:
+                self._stats_fetched_at[symbol] = time.time()
+                self._coinbase_unsupported_at[symbol] = time.time()
+            return
         if resp.status_code != 200:
             return
         payload = resp.json()
@@ -359,8 +392,10 @@ class CryptoFeedService:
             stamp = _parse_alpaca_timestamp(tk.get("time"))
 
             depth_payload: Optional[Dict[str, Any]] = None
-            bid_size: Optional[float] = size if size > 0 else None
-            ask_size: Optional[float] = size if size > 0 else None
+            with self._lock:
+                prev_quote = self.latest_quotes.get(sym)
+            bid_size: Optional[float] = prev_quote.bid_size if prev_quote is not None else None
+            ask_size: Optional[float] = prev_quote.ask_size if prev_quote is not None else None
 
             if include_depth:
                 book_resp = client.get(
@@ -471,9 +506,14 @@ class CryptoFeedService:
             with self._lock:
                 self.latest_quotes[sym] = quote
                 self.last_trade_prices[sym] = price
-                self._fetched_at[sym] = time.time()
+                now_done = time.time()
+                self._fetched_at[sym] = now_done
                 if depth_payload is not None:
                     self._latest_books[sym] = depth_payload
+                    self._book_fetched_at[sym] = now_done
+                if include_trades:
+                    self._trades_fetched_at[sym] = now_done
+            with self._http_errors_lock:
                 self._http_errors["consecutive"] = 0
 
             self._update_live_bar(sym, price, size, stamp)
@@ -481,15 +521,21 @@ class CryptoFeedService:
 
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code if exc.response is not None else 0
-            self._http_errors["count"] += 1
-            self._http_errors["consecutive"] += 1
-            self._http_errors["last_ts"] = time.time()
+            now_err = time.time()
+            with self._http_errors_lock:
+                self._http_errors["count"] += 1
+                self._http_errors["consecutive"] += 1
+                self._http_errors["last_ts"] = now_err
+            if status == 429:
+                with self._lock:
+                    self._backoff_until = max(self._backoff_until, now_err + 10.0)
             logger.warning("CryptoFeed HTTP %s for %s: %s", status, sym, exc)
             return self._fetch_yahoo_fallback(sym), None, []
         except Exception as exc:
-            self._http_errors["count"] += 1
-            self._http_errors["consecutive"] += 1
-            self._http_errors["last_ts"] = time.time()
+            with self._http_errors_lock:
+                self._http_errors["count"] += 1
+                self._http_errors["consecutive"] += 1
+                self._http_errors["last_ts"] = time.time()
             logger.warning("CryptoFeed error for %s: %s", sym, exc)
             return None, None, []
 
@@ -521,8 +567,10 @@ class CryptoFeedService:
         notify_listeners(self.bar_listeners, "crypto-bar", symbol, bar)
 
     # -- bars (shared BarCache + Yahoo history) ----------------------------
-    def _refresh_pool_executor(self) -> ThreadPoolExecutor:
+    def _refresh_pool_executor(self) -> Optional[ThreadPoolExecutor]:
         with self._refresh_pool_lock:
+            if self._stopped:
+                return None
             if self._refresh_pool is None:
                 self._refresh_pool = ThreadPoolExecutor(
                     max_workers=1, thread_name_prefix="crypto-bars"
@@ -555,12 +603,15 @@ class CryptoFeedService:
         return self._fetch_bars(symbol, timeframe)
 
     def _schedule_refresh(self, symbol: str, timeframe: str) -> None:
-        if not self._enabled or self._bar_cache.is_cooling(symbol, timeframe):
+        if not self._enabled or self._stopped or self._bar_cache.is_cooling(symbol, timeframe):
+            return
+        pool = self._refresh_pool_executor()
+        if pool is None:
             return
         if not self._bar_cache.begin_refresh(symbol, timeframe):
             return
         try:
-            self._refresh_pool_executor().submit(self._fetch_bars, symbol, timeframe)
+            pool.submit(self._fetch_bars, symbol, timeframe)
         except RuntimeError:
             self._bar_cache.end_refresh(symbol, timeframe)
 
@@ -640,10 +691,12 @@ class CryptoFeedService:
     async def start(self) -> None:
         if self._running or not self._enabled:
             return
+        self._stopped = False
         self._running = True
         self._task = asyncio.create_task(self._poll_loop(), name="crypto-poll-loop")
 
     async def stop(self) -> None:
+        self._stopped = True
         self._running = False
         if self._task:
             self._task.cancel()
@@ -651,6 +704,7 @@ class CryptoFeedService:
                 await self._task
             except asyncio.CancelledError:
                 pass
+            self._task = None
         with self._refresh_pool_lock:
             pool, self._refresh_pool = self._refresh_pool, None
         if pool is not None:
@@ -666,12 +720,14 @@ class CryptoFeedService:
     def health(self) -> Dict[str, Any]:
         with self._lock:
             watching = len(set(self._active) | set(self._on_demand))
+        with self._http_errors_lock:
+            http_errors = dict(self._http_errors)
         return {
             "provider": "coinbase",
             "enabled": bool(self._enabled),
             "running": bool(self._running),
             "watching": watching,
-            "http_errors": dict(self._http_errors),
+            "http_errors": http_errors,
         }
 
     def _pick_watched(self) -> Tuple[List[str], set]:
@@ -689,25 +745,49 @@ class CryptoFeedService:
     async def _poll_loop(self) -> None:
         while self._running:
             try:
+                now = time.time()
+                with self._lock:
+                    backoff = self._backoff_until
+                if backoff > now:
+                    await asyncio.sleep(min(backoff - now, 10.0))
+                    continue
+
                 watched, active_set = self._pick_watched()
                 if not watched:
                     await asyncio.sleep(self.IDLE_POLL_SECONDS)
+                    continue
+
+                due_watched: List[str] = []
+                for sym in watched:
+                    if sym in active_set:
+                        due_watched.append(sym)
+                    else:
+                        last_od = self._on_demand_polled_at.get(sym, 0.0)
+                        if now - last_od >= 6.0:
+                            due_watched.append(sym)
+                            self._on_demand_polled_at[sym] = now
+
+                if not due_watched:
+                    await asyncio.sleep(self.POLL_SECONDS)
                     continue
 
                 sem = asyncio.Semaphore(self.POLL_CONCURRENCY)
 
                 async def _poll_one(sym: str):
                     is_sticky = sym in active_set
+                    with self._lock:
+                        was_seeded = sym in self._seen_trade_ids
                     async with sem:
-                        return await asyncio.to_thread(
+                        quote, depth, new_trades = await asyncio.to_thread(
                             self._fetch_and_store,
                             sym,
                             include_depth=is_sticky,
                             include_trades=is_sticky,
                         )
+                        return quote, depth, (new_trades if was_seeded else [])
 
                 results = await asyncio.gather(
-                    *(_poll_one(sym) for sym in watched),
+                    *(_poll_one(sym) for sym in due_watched),
                     return_exceptions=True,
                 )
                 for res in results:

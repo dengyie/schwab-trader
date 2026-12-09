@@ -16,7 +16,7 @@ import { SpotlightGlareCard } from '../components/awesome-ui/SpotlightGlareCard'
 import { StatusIndicator, type StatusType } from '../components/awesome-ui/StatusIndicator';
 import { EmptyState } from '../components/awesome-ui/EmptyState';
 import { AnimatedCounter } from '../components/awesome-ui/AnimatedCounter';
-import { formatMoney, formatPriceByDecimals, usdValue } from '../utils/money';
+import { formatMoney, formatPriceByDecimals, priceDecimalsFor, usdValue } from '../utils/money';
 import { apiFetch } from '../services/apiClient';
 import {
   fetchAllMarketsTickers,
@@ -377,7 +377,7 @@ function StatCard({
         <div className={styles.statContent}>
           <span className={styles.statValue}>
             {typeof value === 'number'
-              ? (value === 0 ? '0' : <AnimatedCounter key={value} target={value} duration={650} />)
+              ? (value === 0 ? '0' : <AnimatedCounter target={value} duration={650} />)
               : value}
           </span>
           <span className={styles.statLabel}>{label}</span>
@@ -477,22 +477,24 @@ export function AssetDetailPage() {
   const triggers = useAutomationStore((state) => state.triggers);
   const executionLogs = useAutomationStore((state) => state.executionLogs);
   const setSelectedSymbol = useWatchlistStore((state) => state.setSelectedSymbol);
+  const addSymbol = useWatchlistStore((state) => state.addSymbol);
   const markets = useMarketsStore((state) => state.markets);
+  const setActiveMarket = useMarketsStore((state) => state.setActiveMarket);
   const fxRates = useMarketsStore((state) => state.fxRates);
   const marketClock = useMarketStore(selectMarketClock);
 
-  const loadMarketPulse = useCallback(async () => {
+  const loadMarketPulse = useCallback(async (force = false) => {
     setRefreshingMarkets(true);
     try {
       // Fetch indices and cross-market tickers independently so fast endpoints
       // render immediately without waiting on slower international Yahoo sweeps.
-      const idxPromise = fetchGlobalIndices()
+      const idxPromise = fetchGlobalIndices(force)
         .then((idxData) => {
           if (idxData) setIndicesResp(idxData);
         })
         .catch(() => {});
 
-      const leadersPromise = fetchCryptoLeaders()
+      const leadersPromise = fetchCryptoLeaders(force)
         .then((leadersData) => {
           if (leadersData) setCryptoLeaders(leadersData);
         })
@@ -917,6 +919,10 @@ export function AssetDetailPage() {
   }, [allTickers]);
 
   const handleTrade = (symbol: string) => {
+    const code = marketCodeOfSymbol(symbol, markets);
+    const currency = useMarketsStore.getState().currencyOf(symbol);
+    setActiveMarket(code);
+    addSymbol({ symbol, baseAsset: symbol, quoteAsset: currency });
     setSelectedSymbol(symbol);
     navigate('/trade');
   };
@@ -942,7 +948,7 @@ export function AssetDetailPage() {
   };
 
   const handleRefreshAll = () => {
-    void loadMarketPulse();
+    void loadMarketPulse(true);
     void fetchPortfolio();
   };
 
@@ -1215,7 +1221,7 @@ export function AssetDetailPage() {
             const rows = indicesByMarket[code] ?? [];
             const fxRate = fxRates[def?.currency || 'USD'];
             const fxText =
-              code === 'US' || !fxRate
+              code === 'US' || code === 'CRYPTO' || !fxRate
                 ? def?.exchange || ''
                 : `1 USD ≈ ${(1 / fxRate).toFixed(2)} ${def?.currency}`;
 
@@ -1379,7 +1385,7 @@ export function AssetDetailPage() {
                     }`}
                   >
                     {indicesResp.crypto_macro.fear_greed_value > 0
-                      ? <AnimatedCounter key={indicesResp.crypto_macro.fear_greed_value} target={indicesResp.crypto_macro.fear_greed_value} duration={650} />
+                      ? <AnimatedCounter target={indicesResp.crypto_macro.fear_greed_value} duration={650} />
                       : '0'}
                     {indicesResp.crypto_macro.fear_greed_label
                       ? ` · ${indicesResp.crypto_macro.fear_greed_label}`
@@ -1403,8 +1409,31 @@ export function AssetDetailPage() {
           </div>
         )}
 
-        {/* Crypto Market Cap Leaderboard */}
-        {cryptoLeaders && cryptoLeaders.leaders.length > 0 && (
+        {/* Crypto Market Cap Leaderboard (CoinGecko with live Coinbase catalog fallback) */}
+        {(() => {
+          const leadersList = cryptoLeaders?.leaders?.length
+            ? cryptoLeaders.leaders.slice(0, 8)
+            : allTickers
+                .filter((tk) => tk.market === 'CRYPTO')
+                .sort((a, b) => b.quoteVolume24h - a.quoteVolume24h)
+                .slice(0, 8)
+                .map((tk, i) => ({
+                  id: tk.symbol.toLowerCase(),
+                  symbol: tk.symbol.replace(/-(USD|USDT|USDC)$/i, ''),
+                  pair: tk.symbol,
+                  name: tk.symbol,
+                  rank: i + 1,
+                  price: tk.price,
+                  market_cap: 0,
+                  volume_24h: tk.quoteVolume24h,
+                  high_24h: tk.high24h,
+                  low_24h: tk.low24h,
+                  change_24h_pct: tk.priceChangePercent,
+                  change_7d_pct: tk.priceChangePercent,
+                  sparkline_7d: [],
+                }));
+          if (leadersList.length === 0) return null;
+          return (
           <div className={styles.cryptoLeadersCard}>
             <div className={styles.cryptoLeadersHeader}>
               <div className={styles.cryptoMacroBrand}>
@@ -1436,7 +1465,7 @@ export function AssetDetailPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {cryptoLeaders.leaders.slice(0, 8).map((coin) => {
+                  {leadersList.map((coin) => {
                     const up24 = coin.change_24h_pct >= 0;
                     const up7d = coin.change_7d_pct >= 0;
                     return (
@@ -1454,7 +1483,7 @@ export function AssetDetailPage() {
                         </td>
                         <td className={styles.numericCell}>
                           {formatMoney(coin.price, 'USD', {
-                            decimals: coin.price < 1 ? 4 : 2,
+                            decimals: priceDecimalsFor(coin.price, 'USD', true),
                           })}
                         </td>
                         <td className={`${styles.numericCell} ${up24 ? styles.positive : styles.negative}`}>
@@ -1467,7 +1496,7 @@ export function AssetDetailPage() {
                           {formatCompactUsd(coin.volume_24h)}
                         </td>
                         <td className={styles.numericCell}>
-                          {formatCompactUsd(coin.market_cap)}
+                          {coin.market_cap > 0 ? formatCompactUsd(coin.market_cap) : '—'}
                         </td>
                         <td className={styles.centerCell}>
                           {coin.sparkline_7d.length >= 2 && (
@@ -1498,7 +1527,8 @@ export function AssetDetailPage() {
               </table>
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {/* Cross-Market Breadth & Top Movers */}
         {allTickers.length > 0 && (
@@ -1508,15 +1538,15 @@ export function AssetDetailPage() {
               <div className={styles.breadthCounts}>
                 <span className={styles.positive}>
                   {t.assets.advancers}:{' '}
-                  {breadthStats.advancers > 0 ? <AnimatedCounter key={breadthStats.advancers} target={breadthStats.advancers} duration={600} /> : 0}
+                  {breadthStats.advancers > 0 ? <AnimatedCounter target={breadthStats.advancers} duration={600} /> : 0}
                 </span>
                 <span className={styles.negative}>
                   {t.assets.decliners}:{' '}
-                  {breadthStats.decliners > 0 ? <AnimatedCounter key={breadthStats.decliners} target={breadthStats.decliners} duration={600} /> : 0}
+                  {breadthStats.decliners > 0 ? <AnimatedCounter target={breadthStats.decliners} duration={600} /> : 0}
                 </span>
                 <span>
                   {t.assets.flat}:{' '}
-                  {breadthStats.flat > 0 ? <AnimatedCounter key={breadthStats.flat} target={breadthStats.flat} duration={600} /> : 0}
+                  {breadthStats.flat > 0 ? <AnimatedCounter target={breadthStats.flat} duration={600} /> : 0}
                 </span>
               </div>
               <div className={styles.breadthBarTrack}>
@@ -1547,7 +1577,11 @@ export function AssetDetailPage() {
                       onClick={() => handleTrade(tk.symbol)}
                     >
                       <span className={styles.moverSymbol}>{tk.symbol}</span>
-                      <span className={styles.moverPrice}>{formatMoney(tk.price, tk.currency)}</span>
+                      <span className={styles.moverPrice}>
+                        {formatMoney(tk.price, tk.currency, {
+                          decimals: priceDecimalsFor(tk.price, tk.currency, tk.market === 'CRYPTO'),
+                        })}
+                      </span>
                       <span className={`${styles.moverPct} ${styles.positive}`}>
                         {formatPercent(tk.priceChangePercent)}
                       </span>
@@ -1567,7 +1601,11 @@ export function AssetDetailPage() {
                       onClick={() => handleTrade(tk.symbol)}
                     >
                       <span className={styles.moverSymbol}>{tk.symbol}</span>
-                      <span className={styles.moverPrice}>{formatMoney(tk.price, tk.currency)}</span>
+                      <span className={styles.moverPrice}>
+                        {formatMoney(tk.price, tk.currency, {
+                          decimals: priceDecimalsFor(tk.price, tk.currency, tk.market === 'CRYPTO'),
+                        })}
+                      </span>
                       <span className={`${styles.moverPct} ${styles.negative}`}>
                         {formatPercent(tk.priceChangePercent)}
                       </span>
@@ -1735,7 +1773,13 @@ export function AssetDetailPage() {
                           '—'
                         ) : (
                           <span className={styles.priceValue}>
-                            {formatMoney(parseFloat(asset.currentPrice), asset.currency)}
+                            {formatMoney(parseFloat(asset.currentPrice), asset.currency, {
+                              decimals: priceDecimalsFor(
+                                parseFloat(asset.currentPrice),
+                                asset.currency,
+                                asset.market === 'CRYPTO',
+                              ),
+                            })}
                           </span>
                         )}
                       </td>
@@ -1816,7 +1860,7 @@ export function AssetDetailPage() {
           <div className={styles.allocationCard} style={{ border: 'none', background: 'transparent' }}>
             <h3 className={styles.cardTitle}>{t.assets.portfolioAllocation}</h3>
             <div className={styles.allocationList}>
-              {filteredAssets.slice(0, 5).map((asset, i) => {
+              {assetList.slice(0, 5).map((asset, i) => {
                 const ratio =
                   totals.totalValue > 0 ? Math.min(100, (asset.value / totals.totalValue) * 100) : 0;
                 const colors = ['#3b82f6', '#22c55e', '#f59e0b', '#8b5cf6', '#ef4444'];

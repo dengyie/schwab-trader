@@ -1,26 +1,28 @@
 import { useState, useEffect } from 'react';
 import { useI18n } from '../../i18n';
 import { Icon } from '../Icon';
+import {
+  getStoredThemePreference,
+  resolveTheme,
+  toggleResolvedTheme,
+  THEME_CHANGE_EVENT,
+  type ResolvedTheme,
+} from '../../utils/theme';
 import styles from './ThemeToggle.module.css';
-
-type Theme = 'light' | 'dark';
 
 export function ThemeToggle() {
   const { t } = useI18n();
-  const [theme, setTheme] = useState<Theme>(() => {
-    const stored = localStorage.getItem('theme');
-    if (stored === 'light' || stored === 'dark') return stored;
-    if (typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches) return 'dark';
-    return 'dark';
-  });
+  const [theme, setTheme] = useState<ResolvedTheme>(() =>
+    resolveTheme(getStoredThemePreference()),
+  );
 
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
-    document.documentElement.classList.toggle('dark', theme === 'dark');
-    localStorage.setItem('theme', theme);
-  }, [theme]);
+    const sync = () => setTheme(resolveTheme(getStoredThemePreference()));
+    window.addEventListener(THEME_CHANGE_EVENT, sync);
+    return () => window.removeEventListener(THEME_CHANGE_EVENT, sync);
+  }, []);
 
-  const toggleTheme = () => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
+  const toggleTheme = () => setTheme(toggleResolvedTheme());
 
   return (
     <button

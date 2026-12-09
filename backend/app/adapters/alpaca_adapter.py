@@ -171,7 +171,7 @@ class AlpacaDataAdapter:
         try:
             symbol = (item.get("S") or "").upper()
             price = float(item.get("p") or 0.0)
-            quantity = int(float(item.get("s") or 0))
+            quantity = float(item.get("s") or 0)
             if not symbol or price <= 0 or quantity <= 0:
                 return None
             ts = _parse_alpaca_timestamp(item.get("t"))
@@ -338,7 +338,7 @@ class AlpacaDataAdapter:
         for p in positions_json:
             try:
                 sym = p.get("symbol", "").upper()
-                qty = int(float(p.get("qty", 0)))
+                qty = float(p.get("qty", 0))
                 avg_cost = float(p.get("avg_entry_price", 0.0))
                 current_price = float(p.get("current_price", avg_cost))
                 realized_pnl = 0.0
@@ -393,8 +393,8 @@ class AlpacaDataAdapter:
         else:
             status = OrderStatus.PENDING
 
-        qty = int(float(order_json.get("qty") or 0))
-        filled_qty = int(float(order_json.get("filled_qty") or 0))
+        qty = float(order_json.get("qty") or 0)
+        filled_qty = float(order_json.get("filled_qty") or 0)
         filled_avg_price = float(order_json.get("filled_avg_price") or 0.0) if order_json.get("filled_avg_price") else 0.0
         price = float(order_json.get("limit_price")) if order_json.get("limit_price") else None
         stop_price = float(order_json.get("stop_price")) if order_json.get("stop_price") else None

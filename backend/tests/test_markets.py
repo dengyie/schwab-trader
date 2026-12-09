@@ -260,12 +260,24 @@ class TestOrderRules:
     def test_crypto_fractional_quantity(self):
         crypto = MARKETS.require("CRYPTO")
         validate_order(crypto, "BTC-USD", "BUY", "LIMIT", 0.015, price=95000.0)
-        validate_order(crypto, "DOGE-USD", "BUY", "LIMIT", 125.5, price=0.3525)
+        validate_order(crypto, "DOGE-USD", "BUY", "LIMIT", 125.5, price=0.35251)
+        validate_order(crypto, "SUI-USD", "BUY", "LIMIT", 10.25, price=2.3456)
         with pytest.raises(ValueError, match="minimum order quantity"):
             validate_order(crypto, "BTC-USD", "BUY", "MARKET", 1e-10)
         # Equities must still reject fractional quantities.
         with pytest.raises(ValueError, match="whole number"):
             validate_order(MARKETS.require("US"), "SPY", "BUY", "MARKET", 0.5)
+
+    def test_rejects_non_usd_crypto_cross_pairs(self):
+        # CRYPTO settles in USD (rate 1.0): cross-crypto pairs like ETH-BTC
+        # must not pass symbol resolution into US-dollar settlement.
+        assert resolve_symbol("ETH-BTC") is None
+        assert resolve_symbol("SOL-ETH") is None
+        assert resolve_symbol("ETH-USDC").market.code == "CRYPTO"
+
+    def test_stop_price_enforces_tick_grid(self):
+        with pytest.raises(ValueError, match="increments of 0.01"):
+            validate_order(MARKETS.require("US"), "SPY", "SELL", "STOP", 10, stop_price=199.995)
 
     def test_market_ok_without_price(self):
         validate_order(MARKETS.require("US"), "SPY", "BUY", "MARKET", 10)

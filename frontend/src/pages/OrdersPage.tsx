@@ -139,9 +139,9 @@ function StatCard({
     <SpotlightGlareCard
       glareOpacity={0.14}
       enableTilt={false}
-      className={`!rounded-xl !bg-[var(--bg-secondary)] !border-[var(--border-subtle)] !text-[var(--text-primary)] !shadow-none ${highlight ? styles.highlight : ''}`}
+      className="!rounded-xl !bg-[var(--bg-secondary)] !border-[var(--border-subtle)] !text-[var(--text-primary)] !shadow-none"
     >
-    <div className={styles.statCard} style={{ border: 'none', background: 'transparent' }}>
+    <div className={`${styles.statCard} ${highlight ? styles.highlight : ''}`} style={{ border: 'none', background: 'transparent' }}>
       <div className={styles.statHeader}>
         <Icon name={icon} size="sm" className={styles.statIcon} />
         <span className={styles.statLabel}>{label}</span>
@@ -149,7 +149,7 @@ function StatCard({
       <div className={styles.statBody}>
         <span className={`${styles.statValue} ${trend === 'up' ? 'price-up' : trend === 'down' ? 'price-down' : ''}`}>
           {typeof value === 'number'
-            ? (value === 0 ? '0' : <AnimatedCounter key={value} target={value} duration={600} />)
+            ? (value === 0 ? '0' : <AnimatedCounter target={value} duration={600} />)
             : value}
         </span>
         {sparkData && sparkColor && <MiniSparkline data={sparkData} color={sparkColor} />}

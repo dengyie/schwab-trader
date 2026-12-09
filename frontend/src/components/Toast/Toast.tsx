@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 import { useNotificationStore, notification } from '../../store/notificationStore';
 import { ToastStack, type ToastItem as AwesomeToastItem } from '../awesome-ui/ToastStack';
 import { useI18n } from '../../i18n';
@@ -37,7 +37,18 @@ function resolveToastTitle(key: string, type: AwesomeToastItem['type']): string 
 
 export function ToastContainer() {
   const { t } = useI18n();
-  const { toasts, remove, suppressedCount } = useNotificationStore();
+  const { toasts, remove, dismissSuppressed, suppressedCount } = useNotificationStore();
+
+  const handleDismiss = useCallback(
+    (id: string) => {
+      if (id === '__suppressed__') {
+        dismissSuppressed();
+      } else {
+        remove(id);
+      }
+    },
+    [remove, dismissSuppressed],
+  );
 
   const mappedToasts = useMemo<AwesomeToastItem[]>(() => {
     const items: AwesomeToastItem[] = toasts.map((item) => ({
@@ -45,6 +56,7 @@ export function ToastContainer() {
       title: resolveToastTitle(item.key, item.type),
       message: item.message,
       type: item.type,
+      duration: item.duration,
     }));
     if (suppressedCount > 0) {
       items.push({
@@ -52,6 +64,7 @@ export function ToastContainer() {
         title: 'Rate Limit',
         message: `${suppressedCount} ${t.toast?.eventsSuppressed || 'events suppressed'}`,
         type: 'info',
+        duration: 5000,
       });
     }
     return items;
@@ -59,13 +72,6 @@ export function ToastContainer() {
 
   if (mappedToasts.length === 0) return null;
 
-  return (
-    <ToastStack
-      toasts={mappedToasts}
-      onDismiss={(id) => {
-        if (id !== '__suppressed__') remove(id);
-      }}
-    />
-  );
+  return <ToastStack toasts={mappedToasts} onDismiss={handleDismiss} />;
 }
 

@@ -2,6 +2,7 @@ import { useState, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useWalletStore, selectBalances, resolveAccountTotals } from '../../store/walletStore';
 import { useWatchlistStore } from '../../store/watchlistStore';
+import { marketCodeOfSymbol, useMarketsStore } from '../../store/marketsStore';
 import { useI18n } from '../../i18n';
 import { Icon } from '../../components/Icon';
 import { MobileHeader } from '../../components/Layout';
@@ -38,7 +39,8 @@ const ASSET_NAMES: Record<string, string> = {
   NFLX: 'Netflix Inc.',
 };
 
-const isTradableAsset = (asset: string) => TRADABLE_ASSETS.has(asset);
+/** Non-cash holdings navigate straight to the trading view. */
+const isTradableAsset = (asset: string) => asset !== 'USD' && asset !== 'USDT';
 const assetLabel = (asset: string) => ASSET_NAMES[asset] ?? asset;
 
 
@@ -52,7 +54,12 @@ export function MobileWalletPage() {
   const brokerMetrics = useWalletStore((state) => state.brokerMetrics);
   const hasLedger = useWalletStore((state) => state.ledgerLinked);
   const performance = useWalletStore((state) => state.performanceMetrics);
+  const fetchPortfolio = useWalletStore((state) => state.fetchPortfolio);
+  const markets = useMarketsStore((state) => state.markets);
+  const currencyOf = useMarketsStore((state) => state.currencyOf);
   const setSelectedSymbol = useWatchlistStore((state) => state.setSelectedSymbol);
+  const addSymbol = useWatchlistStore((state) => state.addSymbol);
+  const setActiveMarket = useMarketsStore((state) => state.setActiveMarket);
 
   const [hideBalance, setHideBalance] = useState(false);
   const [depositOpen, setDepositOpen] = useState(false);
@@ -88,6 +95,8 @@ export function MobileWalletPage() {
   const handleAssetClick = (asset: string) => {
     trigger('medium');
     if (!isTradableAsset(asset)) return;
+    setActiveMarket(marketCodeOfSymbol(asset, markets));
+    addSymbol({ symbol: asset, baseAsset: asset, quoteAsset: currencyOf(asset) });
     setSelectedSymbol(asset);
     navigate('/trade');
   };
@@ -146,7 +155,7 @@ export function MobileWalletPage() {
   }
 
   return (
-    <PullToRefresh onRefresh={async () => { trigger('success'); }} className={styles.container}>
+    <PullToRefresh onRefresh={async () => { await fetchPortfolio(); trigger('success'); }} className={styles.container}>
       {/* Header */}
       <MobileHeader
         title={t.wallet?.title || 'Wallet'}

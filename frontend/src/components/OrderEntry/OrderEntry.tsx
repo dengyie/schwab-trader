@@ -129,7 +129,7 @@ export function OrderEntry({ priceFromOrderBook, sideFromOrderBook, compact: _co
     ? (parseFloat(metrics?.mid || '0') >= 1000 ? 0.01 : parseFloat(metrics?.mid || '0') >= 10 ? 0.1 : 1)
     : lotSize;
   const priceDecimals = marketDef?.decimals ?? 2;
-  const baseBalance = balances.find(b => b.asset === baseAsset);
+  const baseBalance = balances.find(b => b.asset === symbol || b.asset === baseAsset);
   const quoteBalance = balances.find(b => b.asset === quoteAsset);
   // F2 (2026-11-28 GUI test): venue purchasing power — for the Alpaca margin
   // account this is ~2x cash (RegT). Fall back to cash when the field hasn't
@@ -158,12 +158,17 @@ export function OrderEntry({ priceFromOrderBook, sideFromOrderBook, compact: _co
     return p < priceBand.low - 1e-9 || p > priceBand.high + 1e-9;
   };
 
-  // 数量必须是整手（支持小数份额的加密货币除外）。
+  // 数量校验：非零股市场要求整数手数（US 须整数股，HK/JP/CN 须每手整数倍）。
   const quantityNotLot = (value: string): boolean => {
-    if (supportsFractional || lotSize <= 1 || !value) return false;
+    if (!value) return false;
     const q = parseFloat(value);
     if (!(q > 0)) return false;
-    return Math.abs(q / lotSize - Math.round(q / lotSize)) > 1e-9;
+    if (supportsFractional) return false;
+    if (Math.abs(q - Math.round(q)) > 1e-9) return true;
+    if (lotSize > 1) {
+      return Math.abs(q / lotSize - Math.round(q / lotSize)) > 1e-9;
+    }
+    return false;
   };
 
   // Reset fields when category changes
@@ -362,7 +367,11 @@ export function OrderEntry({ priceFromOrderBook, sideFromOrderBook, compact: _co
       return;
     }
     if (quantityNotLot(quantity)) {
-      toast.warning(t.orderEntry.lotError || `Quantity must be a multiple of ${lotSize}`);
+      toast.warning(
+        lotSize > 1
+          ? (t.orderEntry.lotError || `Quantity must be a multiple of ${lotSize}`)
+          : 'Order quantity must be a whole number of shares',
+      );
       return;
     }
     // F2 (2026-11-28 GUI test): tiered buying-power check. Hard-block only
@@ -430,8 +439,9 @@ export function OrderEntry({ priceFromOrderBook, sideFromOrderBook, compact: _co
       if (p > 0) {
         const tick = tickFor(p);
         if (Math.abs(roundToTick(p, tick) - p) > 1e-9) {
-          setPrice(roundToTick(p, tick).toFixed(priceDecimals));
-          setLimitPrice(roundToTick(p, tick).toFixed(priceDecimals));
+          const tickDec = Math.max(priceDecimals, (String(tick).split('.')[1] || '').length);
+          setPrice(roundToTick(p, tick).toFixed(tickDec));
+          setLimitPrice(roundToTick(p, tick).toFixed(tickDec));
           toast.warning(t.orderEntry.tickError || `Price snapped to the ${tick} tick`);
           return;
         }
@@ -854,7 +864,9 @@ export function OrderEntry({ priceFromOrderBook, sideFromOrderBook, compact: _co
           </div>
           {quantityNotLot(quantity) && (
             <div className={styles.inputError}>
-              {t.orderEntry.lotError || `Quantity must be a multiple of ${lotSize}`}
+              {lotSize > 1
+                ? (t.orderEntry.lotError || `Quantity must be a multiple of ${lotSize}`)
+                : 'Order quantity must be a whole number of shares'}
             </div>
           )}
           <div className={styles.sliderRow}>

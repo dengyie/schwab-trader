@@ -58,11 +58,11 @@ const JP_TICK_TIERS: TickTier[] = [
   { max: 3000000.0, tick: 100.0 },
   { max: Infinity, tick: 1000.0 },
 ];
-// 加密货币最小跳动单位分档（USD）：覆盖高价 BTC 与低价山寨币。
+// 加密货币最小跳动单位分档（USD）：与后端 _CRYPTO_TICKS 保持一致。
 const CRYPTO_TICK_TIERS: TickTier[] = [
-  { max: 0.01, tick: 0.000001 },
-  { max: 1.0, tick: 0.0001 },
-  { max: 100.0, tick: 0.001 },
+  { max: 0.01, tick: 0.00000001 },
+  { max: 1.0, tick: 0.00001 },
+  { max: 100.0, tick: 0.0001 },
   { max: Infinity, tick: 0.01 },
 ];
 

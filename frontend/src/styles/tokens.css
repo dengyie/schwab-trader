@@ -80,14 +80,16 @@
   --color-bg-primary: #FAFBFC;
   --color-bg-secondary: #FFFFFF;
   --color-bg-tertiary: #F3F4F6;
-  --color-bg-hover: #F1F3F5;
-  --color-bg-active: #E9ECEF;
-
   /* Semantic Background Aliases */
   --bg-primary: var(--color-bg-primary);
   --bg-secondary: var(--color-bg-secondary);
   --bg-tertiary: var(--color-bg-tertiary);
+  --bg-elevated: var(--color-bg-secondary);
   --surface: var(--color-bg-secondary);
+  --surface-primary: var(--color-bg-secondary);
+  --surface-secondary: var(--color-bg-tertiary);
+  --surface-tertiary: var(--color-bg-active);
+  --surface-subtle: var(--color-bg-tertiary);
   --surface-hover: var(--color-bg-hover);
   --surface-active: var(--color-bg-active);
 
@@ -112,6 +114,8 @@
 
   /* Semantic Border Aliases */
   --border: var(--color-border-primary);
+  --border-primary: var(--color-border-primary);
+  --border-secondary: var(--color-border-secondary);
   --border-subtle: var(--color-border-secondary);
   --border-light: var(--color-border-light);
 
@@ -149,12 +153,17 @@
   --accent: var(--color-info);
   --accent-alpha: rgba(9, 105, 218, 0.15);
 
-  /* Brand Colors */
+  /* Brand & Status Aliases */
+  --brand-50: rgba(59, 130, 246, 0.12);
   --brand-400: #60A5FA;
   --brand-500: #3B82F6;
   --brand-600: #2563EB;
   --brand-700: #1D4ED8;
   --brand-500-rgb: 59, 130, 246;
+  --status-success: var(--color-success);
+  --status-warning: var(--color-warning);
+  --status-danger: var(--color-error);
+  --status-danger-hover: #B91C1C;
 
   /* Connection Status */
   --color-connected: #16A34A;
@@ -190,7 +199,12 @@
   --bg-primary: var(--color-bg-primary);
   --bg-secondary: var(--color-bg-secondary);
   --bg-tertiary: var(--color-bg-tertiary);
+  --bg-elevated: var(--color-bg-secondary);
   --surface: var(--color-bg-secondary);
+  --surface-primary: var(--color-bg-secondary);
+  --surface-secondary: var(--color-bg-tertiary);
+  --surface-tertiary: var(--color-bg-active);
+  --surface-subtle: var(--color-bg-tertiary);
   --surface-hover: var(--color-bg-hover);
   --surface-active: var(--color-bg-active);
 
@@ -215,6 +229,8 @@
 
   /* Semantic Border Aliases */
   --border: var(--color-border-primary);
+  --border-primary: var(--color-border-primary);
+  --border-secondary: var(--color-border-secondary);
   --border-subtle: var(--color-border-secondary);
   --border-light: var(--color-border-light);
 
@@ -252,12 +268,17 @@
   --accent: var(--color-info);
   --accent-alpha: rgba(88, 166, 255, 0.2);
 
-  /* Brand Colors */
+  /* Brand & Status Aliases */
+  --brand-50: rgba(59, 130, 246, 0.16);
   --brand-400: #60A5FA;
   --brand-500: #3B82F6;
   --brand-600: #2563EB;
   --brand-700: #1D4ED8;
   --brand-500-rgb: 59, 130, 246;
+  --status-success: var(--color-success);
+  --status-warning: var(--color-warning);
+  --status-danger: var(--color-error);
+  --status-danger-hover: #EF4444;
 
   /* Connection Status */
   --color-connected: #3FB950;

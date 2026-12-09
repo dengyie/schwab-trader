@@ -6,12 +6,13 @@ import { Icon } from '../../components/Icon';
 import { MobileSegmentedControl, MobileActionSheet, PullToRefresh } from '../../components/mobile';
 import { MobileHeader } from '../../components/Layout';
 import { useWatchlistStore } from '../../store/watchlistStore';
+import { marketCodeOfSymbol, useMarketsStore } from '../../store/marketsStore';
+import { currencySymbol, formatPriceByDecimals, priceDecimalsFor } from '../../utils/money';
 import { useInViewOnce } from '../../hooks/useInViewOnce';
 import {
   fetchAllMarketsTickers,
   fetchSparkline,
   formatVolume,
-  formatPrice,
   parseSymbol,
   type MarketTicker,
   type MarketSparkline,
@@ -59,6 +60,8 @@ export function MobileMarketsPage() {
   const [showActionSheet, setShowActionSheet] = useState(false);
 
   const { favorites, toggleFavorite, addSymbol, setSelectedSymbol } = useWatchlistStore();
+  const marketDefs = useMarketsStore((s) => s.markets);
+  const setActiveMarket = useMarketsStore((s) => s.setActiveMarket);
 
   // Swipe state
   const touchStartX = useRef(0);
@@ -150,6 +153,7 @@ export function MobileMarketsPage() {
 
   const handleSelect = (symbol: string) => {
     const { base, quote } = parseSymbol(symbol);
+    setActiveMarket(marketCodeOfSymbol(symbol, marketDefs));
     addSymbol({ symbol, baseAsset: base, quoteAsset: quote });
     setSelectedSymbol(symbol);
     navigate('/trade');
@@ -313,7 +317,7 @@ export function MobileMarketsPage() {
                 <div className={styles.assetQuoteRow}>
                   <span className={styles.assetQuote}>/{market.ticker?.currency ?? parseSymbol(market.symbol).quote}</span>
                   <span className={styles.volume}>
-                    Vol: {market.ticker ? formatVolume(market.ticker.quoteVolume24h) : '—'}
+                    Vol: {market.ticker ? `${currencySymbol(market.ticker.currency)}${formatVolume(market.ticker.quoteVolume24h)}` : '—'}
                   </span>
                 </div>
               </div>
@@ -334,7 +338,12 @@ export function MobileMarketsPage() {
               </div>
               <div className={styles.priceCol}>
                 <span className={`${styles.price} tabular-nums`}>
-                  {market.ticker ? formatPrice(market.ticker.price) : '—'}
+                  {market.ticker
+                    ? `${currencySymbol(market.ticker.currency)}${formatPriceByDecimals(
+                        market.ticker.price,
+                        priceDecimalsFor(market.ticker.price, market.ticker.currency, market.ticker.market === 'CRYPTO'),
+                      )}`
+                    : '—'}
                 </span>
                 <div
                   className={`${styles.changeBadge} ${
@@ -362,7 +371,7 @@ export function MobileMarketsPage() {
         onClose={() => setShowActionSheet(false)}
         title={selectedAsset ? parseSymbol(selectedAsset.symbol).base : ''}
         message={selectedAsset?.ticker 
-          ? `$${formatPrice(selectedAsset.ticker.price)} (${selectedAsset.ticker.priceChangePercent > 0 ? '+' : ''}${selectedAsset.ticker.priceChangePercent.toFixed(2)}%)`
+          ? `${currencySymbol(selectedAsset.ticker.currency)}${formatPriceByDecimals(selectedAsset.ticker.price, priceDecimalsFor(selectedAsset.ticker.price, selectedAsset.ticker.currency, selectedAsset.ticker.market === 'CRYPTO'))} (${selectedAsset.ticker.priceChangePercent > 0 ? '+' : ''}${selectedAsset.ticker.priceChangePercent.toFixed(2)}%)`
           : undefined
         }
         actions={[

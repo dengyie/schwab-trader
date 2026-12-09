@@ -3,6 +3,7 @@ import { useMarketStore, selectOrderBook, selectMetrics, selectBestBid, selectBe
 import { useTradingStore } from '../../store/tradingStore';
 import { useWalletStore, selectBalances } from '../../store/walletStore';
 import { useMarketsStore, marketCodeOfSymbol } from '../../store/marketsStore';
+import { currencyDecimals } from '../../utils/money';
 import { useI18n, formatMessage } from '../../i18n';
 import { formatClockMoment } from '../../utils/timeFormat';
 import { toast } from '../../components/Toast';
@@ -39,16 +40,20 @@ export function MobileOrderEntry({
   const dataConfidence = useMarketStore(selectDataConfidence);
   const balances = useWalletStore(selectBalances);
   const createOrder = useTradingStore((state) => state.createOrder);
+  const markets = useMarketsStore((s) => s.markets);
+  const currencyOf = useMarketsStore((s) => s.currencyOf);
+  const supportsFractionalFor = useMarketsStore((s) => s.supportsFractionalFor);
+  const lotSizeFor = useMarketsStore((s) => s.lotSizeFor);
 
   const symbol = orderBook?.symbol ?? 'SPY';
   const baseAsset = symbol.replace(/-(USD|USDT|USDC|BTC|ETH)$/i, '').replace(/\/(USD|USDT|USDC)$/i, '').replace(/USDT$/i, '');
   // 币种随标的市场变化：港股 HKD、日股 JPY、A 股 CNY、加密 USD。
-  const market = marketCodeOfSymbol(symbol, useMarketsStore.getState().markets);
-  const quoteAsset = useMarketsStore.getState().currencyOf(symbol);
+  const market = marketCodeOfSymbol(symbol, markets);
+  const quoteAsset = currencyOf(symbol);
   const isForeignMarket = market !== 'US' && market !== 'CRYPTO';
-  const supportsFractional = useMarketsStore.getState().supportsFractionalFor(symbol);
-  const lotSize = Math.max(1, useMarketsStore.getState().lotSizeFor(symbol));
-  const baseBalance = balances.find(b => b.asset === baseAsset);
+  const supportsFractional = supportsFractionalFor(symbol);
+  const lotSize = Math.max(1, lotSizeFor(symbol));
+  const baseBalance = balances.find(b => b.asset === symbol || b.asset === baseAsset);
   const quoteBalance = balances.find(b => b.asset === quoteAsset) || balances.find(b => b.asset === 'USD');
   // F2 (2026-11-28 GUI test): venue purchasing power — Alpaca margin ≈ 2x
   // cash (RegT); falls back to cash when the field hasn't synced yet.
@@ -68,19 +73,21 @@ export function MobileOrderEntry({
     }
   }, [type, price, metrics, side, bestAsk, bestBid]);
 
+  const totalDecimals = currencyDecimals(quoteAsset, 2);
+
   const total = useMemo(() => {
     if (type === 'limit' && price && quantity) {
       const p = parseFloat(price);
       const q = parseFloat(quantity);
       // F7 (2026-11-28 GUI test): NaN/negative must render as $0.
-      return Number.isFinite(p) && Number.isFinite(q) && p * q >= 0 ? (p * q).toFixed(2) : '0';
+      return Number.isFinite(p) && Number.isFinite(q) && p * q >= 0 ? (p * q).toFixed(totalDecimals) : '0';
     } else if (type === 'market' && quantity && metrics) {
       const q = parseFloat(quantity);
       const mid = parseFloat(metrics.mid);
-      return Number.isFinite(q) && Number.isFinite(mid) && mid * q >= 0 ? (mid * q).toFixed(2) : '0';
+      return Number.isFinite(q) && Number.isFinite(mid) && mid * q >= 0 ? (mid * q).toFixed(totalDecimals) : '0';
     }
     return '0';
-  }, [price, quantity, type, metrics]);
+  }, [price, quantity, type, metrics, totalDecimals]);
 
   const getMaxQuantity = useCallback(() => {
     if (side === 'buy' && (quoteBalance || (isForeignMarket && balances?.length)) && metrics) {
@@ -100,8 +107,14 @@ export function MobileOrderEntry({
     const max = getMaxQuantity();
     if (max > 0) {
       const raw = (max * pct) / 100;
-      const stepped = lotSize > 1 ? Math.floor(raw / lotSize) * lotSize : raw;
-      if (stepped > 0) setQuantity(lotSize > 1 ? String(stepped) : stepped.toFixed(6));
+      if (supportsFractional) {
+        const dec = raw >= 10 ? 3 : raw >= 0.1 ? 4 : 6;
+        const stepped = Number(raw.toFixed(dec));
+        if (stepped > 0) setQuantity(String(stepped));
+      } else {
+        const stepped = Math.floor(raw / lotSize) * lotSize;
+        if (stepped > 0) setQuantity(String(stepped));
+      }
       setQuantityPercent(pct);
       trigger('selection');
     }
@@ -175,6 +188,15 @@ export function MobileOrderEntry({
         toast.warning(t.toast?.shortSellWarning || '卖出数量超过持仓：超出部分将做空（Alpaca 保证金账户支持，虚拟账本成交时会拒绝）');
       }
     }
+    if (!supportsFractional && (Math.abs(qtyNum - Math.round(qtyNum)) > 1e-9 || (lotSize > 1 && Math.abs(qtyNum / lotSize - Math.round(qtyNum / lotSize)) > 1e-9))) {
+      toast.warning(
+        lotSize > 1
+          ? (t.orderEntry?.lotError || `Quantity must be a multiple of ${lotSize}`)
+          : 'Order quantity must be a whole number of shares',
+      );
+      trigger('error');
+      return;
+    }
 
     const order = createOrder({
       symbol,
@@ -230,7 +252,7 @@ export function MobileOrderEntry({
 
   const availableBalance = side === 'buy'
     ? `${parseFloat(quoteBalance?.available ?? '0').toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${quoteAsset}`
-    : `${parseFloat(baseBalance?.available ?? '0').toFixed(4)} ${baseAsset}`;
+    : `${Number(parseFloat(baseBalance?.available ?? '0').toFixed(6)).toString()} ${baseAsset}`;
 
   return (
     <div className={styles.container}>

@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { useWalletStore, selectPaymentMethods, selectCryptoAddresses, selectDeposits } from '../../store/walletStore';
 import { useI18n } from '../../i18n';
 import { Icon } from '../Icon';
@@ -8,9 +8,10 @@ import styles from './DepositDrawer.module.css';
 interface DepositDrawerProps {
   isOpen: boolean;
   onClose: () => void;
+  onAddMethod?: () => void;
 }
 
-export function DepositDrawer({ isOpen, onClose }: DepositDrawerProps) {
+export function DepositDrawer({ isOpen, onClose, onAddMethod }: DepositDrawerProps) {
   const { t } = useI18n();
   const paymentMethods = useWalletStore(selectPaymentMethods);
   const cryptoAddresses = useWalletStore(selectCryptoAddresses);
@@ -18,7 +19,7 @@ export function DepositDrawer({ isOpen, onClose }: DepositDrawerProps) {
   const createDeposit = useWalletStore((state) => state.createDeposit);
   const confirmDeposit = useWalletStore((state) => state.confirmDeposit);
 
-  const [asset, setAsset] = useState<'USD' | 'CNY'>('USD');
+  const [asset, setAsset] = useState<'USD'>('USD');
   const [amount, setAmount] = useState('');
   const [sourceType, setSourceType] = useState<'bank' | 'crypto'>('crypto');
   const [sourceId, setSourceId] = useState('');
@@ -66,7 +67,6 @@ export function DepositDrawer({ isOpen, onClose }: DepositDrawerProps) {
   };
 
   const handleClose = () => {
-    // Reset form
     setAsset('USD');
     setAmount('');
     setSourceType('crypto');
@@ -74,6 +74,15 @@ export function DepositDrawer({ isOpen, onClose }: DepositDrawerProps) {
     setPendingDepositId(null);
     onClose();
   };
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') handleClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen]);
 
   const isValid = useMemo(() => {
     const numAmount = parseFloat(amount);
@@ -87,13 +96,13 @@ export function DepositDrawer({ isOpen, onClose }: DepositDrawerProps) {
   return (
     <>
       <div className={styles.overlay} onClick={handleClose} />
-      <div className={styles.drawer}>
+      <div className={styles.drawer} role="dialog" aria-modal="true" aria-label={t.wallet?.depositTitle || 'Deposit Funds'}>
         <div className={styles.header}>
           <h2 className={styles.title}>
             <Icon name="download" size="md" />
             {t.wallet?.depositTitle || 'Deposit Funds'}
           </h2>
-          <button className={styles.closeButton} onClick={handleClose}>
+          <button type="button" className={styles.closeButton} aria-label="Close" onClick={handleClose}>
             <Icon name="x" size="md" />
           </button>
         </div>
@@ -126,12 +135,12 @@ export function DepositDrawer({ isOpen, onClose }: DepositDrawerProps) {
                     <span>{t.wallet?.addPaymentFirst || 'Add a payment method to deposit funds'}</span>
                   </div>
                   <button 
+                    type="button"
                     className={styles.addSourceBtn}
                     onClick={() => {
                       onClose();
-                      // On mobile, this will scroll to methods if we're on the wallet page
-                      // On desktop, it will also be visible
-                      const methodsEl = document.querySelector('[class*="methodsSection"]');
+                      onAddMethod?.();
+                      const methodsEl = document.querySelector('[class*="methodsSection"], [class*="linkedMethods"]');
                       if (methodsEl) {
                         methodsEl.scrollIntoView({ behavior: 'smooth' });
                       }
@@ -149,16 +158,11 @@ export function DepositDrawer({ isOpen, onClose }: DepositDrawerProps) {
                 </label>
                 <div className={styles.assetButtons}>
                   <button
+                    type="button"
                     className={`${styles.assetButton} ${asset === 'USD' ? styles.active : ''}`}
                     onClick={() => setAsset('USD')}
                   >
                     USD
-                  </button>
-                  <button
-                    className={`${styles.assetButton} ${asset === 'CNY' ? styles.active : ''}`}
-                    onClick={() => setAsset('CNY')}
-                  >
-                    CNY
                   </button>
                 </div>
               </div>

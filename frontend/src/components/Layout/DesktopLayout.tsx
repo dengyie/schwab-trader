@@ -13,6 +13,7 @@ import { Icon } from '../Icon';
 import { useI18n } from '../../i18n';
 import { useKeyboardShortcuts } from '../../hooks/useKeyboardShortcuts';
 import { useAuthStore } from '../../store/authStore';
+import { toggleResolvedTheme } from '../../utils/theme';
 import styles from './DesktopLayout.module.css';
 
 export function DesktopLayout() {
@@ -28,12 +29,7 @@ export function DesktopLayout() {
     {
       key: 't',
       action: () => {
-        const root = document.documentElement;
-        const currentTheme = root.getAttribute('data-theme');
-        const nextTheme = currentTheme === 'dark' ? 'light' : 'dark';
-        root.setAttribute('data-theme', nextTheme);
-        root.classList.toggle('dark', nextTheme === 'dark');
-        localStorage.setItem('theme', nextTheme);
+        toggleResolvedTheme();
       },
       description: 'Toggle theme',
     },

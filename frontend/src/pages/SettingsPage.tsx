@@ -6,6 +6,7 @@ import { EmptyState } from '../components/awesome-ui/EmptyState';
 import { StatusIndicator } from '../components/awesome-ui/StatusIndicator';
 import { AvatarUpload } from '../components/AvatarUpload';
 import { useIsMobile } from '../hooks/useMediaQuery';
+import { applyThemePreference } from '../utils/theme';
 import { MobileAccountPage } from './mobile';
 import styles from './SettingsPage.module.css';
 
@@ -81,15 +82,7 @@ export function SettingsPage() {
   const handleThemeChange = (theme: 'light' | 'dark' | 'system') => {
     setCurrentTheme(theme);
     updatePreferences({ theme });
-    
-    // Apply theme immediately
-    if (theme === 'system') {
-      const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-      document.documentElement.setAttribute('data-theme', prefersDark ? 'dark' : 'light');
-    } else {
-      document.documentElement.setAttribute('data-theme', theme);
-    }
-    localStorage.setItem('theme', theme);
+    applyThemePreference(theme, true);
   };
 
   const handleLanguageChange = (lang: 'zh-CN' | 'en-US') => {

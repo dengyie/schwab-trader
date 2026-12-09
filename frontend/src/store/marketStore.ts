@@ -20,6 +20,7 @@ import { useI18n } from '../i18n';
 import { formatMessage } from '../i18n';
 import { useWalletStore } from './walletStore';
 import { useTradingStore } from './tradingStore';
+import { marketCodeOfSymbol, useMarketsStore } from './marketsStore';
 import { getToken, clearToken, createPolledGetter, apiJson } from '../services/apiClient';
 
 // ===== Store State =====
@@ -489,26 +490,30 @@ export const useMarketStore = create<MarketState>()(
           closed: 0,
         };
 
-        // Reset state
+        // Reset state & seed initial clock from markets registry for immediate feedback
         const t = useI18n.getState().t;
-        const marketClock = get().marketClock;
+        const { markets } = useMarketsStore.getState();
+        const symMarketCode = marketCodeOfSymbol(symbol, markets);
+        const seededClock = markets.find((m) => m.code === symMarketCode)?.clock ?? get().marketClock;
         set({
           orderBook: null,
           metrics: null,
           recentTrades: [],
           latestTrade: null,
+          marketClock: seededClock ?? null,
           connectionStatus: {
             ...initialConnectionStatus,
             state: 'connecting',
           },
           dataConfidence: {
             ...getInitialDataConfidence(),
-            level: marketClock?.is_open === false ? 'closed' : 'stale',
-            reason: marketClock?.is_open === false
+            level: seededClock?.is_open === false ? 'closed' : 'stale',
+            reason: seededClock?.is_open === false
               ? t.dataConfidence.marketClosed
               : t.dataConfidence.establishingConnection,
           },
         });
+        void get().fetchMarketClock();
       },
 
       // Unsubscribe
@@ -583,7 +588,14 @@ export const useMarketStore = create<MarketState>()(
           }
         }
         if (!clock || clock.is_open === null) return;
-        if (get().marketClock?.is_open === clock.is_open) return;
+        const prevClock = get().marketClock;
+        if (
+          prevClock?.market === clock.market &&
+          prevClock?.is_open === clock.is_open &&
+          prevClock?.session === clock.session
+        ) {
+          return;
+        }
 
         set({ marketClock: clock });
         // Session state changed: recompute confidence immediately instead of

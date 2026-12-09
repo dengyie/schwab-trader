@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import Decimal from 'decimal.js';
 import { useWalletStore, selectPaymentMethods, selectCryptoAddresses, selectBalances, selectWithdraws } from '../../store/walletStore';
 import { useI18n } from '../../i18n';
@@ -59,13 +59,14 @@ export function WithdrawDrawer({ isOpen, onClose }: WithdrawDrawerProps) {
     }));
   }, [destinationType, paymentMethods, cryptoAddresses]);
 
-  // Calculate fee
+  // Calculate fee (apply $1 min fee only to USD; crypto/equities use percentage or minimal dust fee)
+  const minFee = asset === 'USD' ? MIN_WITHDRAW_FEE : 0.0001;
   const fee = useMemo(() => {
     const numAmount = parseFloat(amount);
     if (isNaN(numAmount) || numAmount <= 0) return '0';
     const feeByRate = new Decimal(numAmount).times(WITHDRAW_FEE_RATE);
-    return Decimal.max(feeByRate, MIN_WITHDRAW_FEE).toFixed(asset === 'USD' ? 2 : 8);
-  }, [amount, asset]);
+    return Decimal.max(feeByRate, minFee).toFixed(asset === 'USD' ? 2 : 8);
+  }, [amount, asset, minFee]);
 
   // Calculate receive amount
   const receiveAmount = useMemo(() => {
@@ -115,15 +116,21 @@ export function WithdrawDrawer({ isOpen, onClose }: WithdrawDrawerProps) {
 
   const handleMaxAmount = () => {
     if (currentBalance) {
-      // Set max available, accounting for fee
       const available = new Decimal(currentBalance.available);
-      // Solve: amount + max(amount * 0.001, 1) <= available
-      // For simplicity, subtract min fee first
-      const maxWithFee = available.minus(MIN_WITHDRAW_FEE).div(1 + WITHDRAW_FEE_RATE);
+      const maxWithFee = available.minus(minFee).div(1 + WITHDRAW_FEE_RATE);
       const maxAmount = Decimal.max(maxWithFee, 0);
       setAmount(maxAmount.toFixed(asset === 'USD' ? 2 : 8));
     }
   };
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') handleClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen]);
 
   const isValid = useMemo(() => {
     const numAmount = parseFloat(amount);
@@ -142,13 +149,13 @@ export function WithdrawDrawer({ isOpen, onClose }: WithdrawDrawerProps) {
   return (
     <>
       <div className={styles.overlay} onClick={handleClose} />
-      <div className={styles.drawer}>
+      <div className={styles.drawer} role="dialog" aria-modal="true" aria-label={t.wallet?.withdrawTitle || 'Withdraw Funds'}>
         <div className={styles.header}>
           <h2 className={styles.title}>
             <Icon name="upload" size="md" />
             {t.wallet?.withdrawTitle || 'Withdraw Funds'}
           </h2>
-          <button className={styles.closeButton} onClick={handleClose}>
+          <button type="button" className={styles.closeButton} aria-label="Close" onClick={handleClose}>
             <Icon name="x" size="md" />
           </button>
         </div>

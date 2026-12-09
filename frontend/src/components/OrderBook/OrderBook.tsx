@@ -50,8 +50,10 @@ PriceLevel.displayName = 'PriceLevel';
 
 function formatPrice(price: string): string {
   const num = parseFloat(price);
+  if (!Number.isFinite(num)) return '—';
   if (num >= 1000) return num.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   if (num >= 1) return num.toFixed(4);
+  if (num >= 0.01) return num.toFixed(4);
   return num.toFixed(6);
 }
 
@@ -238,16 +240,19 @@ export function OrderBook({ onPriceClick, embedded = false, compact = false }: O
 
         <div className={styles.asksSection}>
           <div className={styles.scrollContent}>
-            {orderBook.asks.slice(compact ? -10 : undefined).reverse().map((lvl, i) => (
-              <PriceLevel
-                key={`ask-${lvl.price}`}
-                level={lvl}
-                side="ask"
-                maxQuantity={maxAskQty}
-                prevPrice={prevPriceMap.get(`ask-${orderBook.asks.length - 1 - i}`)}
-                onPriceClick={onPriceClick}
-              />
-            ))}
+            {(() => {
+              const visibleAsks = compact ? orderBook.asks.slice(0, 10) : orderBook.asks;
+              return [...visibleAsks].reverse().map((lvl, i) => (
+                <PriceLevel
+                  key={`ask-${lvl.price}`}
+                  level={lvl}
+                  side="ask"
+                  maxQuantity={maxAskQty}
+                  prevPrice={prevPriceMap.get(`ask-${visibleAsks.length - 1 - i}`)}
+                  onPriceClick={onPriceClick}
+                />
+              ));
+            })()}
           </div>
         </div>
 

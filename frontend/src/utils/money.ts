@@ -67,6 +67,18 @@ export function formatMoney(
   return `${sign}${currencySymbol(currency)}${body}`;
 }
 
+export function priceDecimalsFor(
+  price: number | null | undefined,
+  currency?: string | null,
+  isCrypto = false,
+): number {
+  const n = typeof price === 'number' ? Math.abs(price) : 0;
+  if (n > 0 && n < 0.01) return 6;
+  if (n > 0 && n < 1) return 4;
+  if (isCrypto && n > 0 && n < 20) return 4;
+  return currencyDecimals(currency, 2);
+}
+
 /** 价格展示：按市场 tick 精度显示，不带货币符号（盘口/图表用）。 */
 export function formatPriceByDecimals(value: number | null | undefined, decimals = 2): string {
   if (value === null || value === undefined || Number.isNaN(value)) return '--';

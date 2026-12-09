@@ -71,9 +71,11 @@ let lastReconnectAttemptTime = 0; // 上次重连尝试时间
 let paused = false;
 let pausedSymbol: string | null = null;
 
-// 消息速率计算：滑动窗口方式
-const MESSAGE_RATE_WINDOW_MS = 1000; // 1秒窗口
+// 消息速率计算：5秒滑动窗口，平滑适应 Coinbase 1.5s 轮询与低频美股时段
+const MESSAGE_RATE_WINDOW_MS = 5000;
 let messageTimestamps: number[] = [];
+const MAX_SEEN_TRADES = 500;
+let seenTradeIds: Set<string> = new Set();
 
 // 延迟计算：滑动平均
 let latencyHistory: number[] = [];
@@ -139,8 +141,8 @@ function calculateNetworkHealth(): NetworkHealth {
   else if (recentReconnects >= 2) stabilityScore = 20;
   else if (recentReconnects >= 1) stabilityScore = 25;
   
-  // 3. 计算吞吐量分（0-20）- 基于消息速率
-  const currentRate = messageTimestamps.length;
+  // 3. 计算吞吐量分（0-20）- 基于消息速率（msgs/sec）
+  const currentRate = messageTimestamps.length / (MESSAGE_RATE_WINDOW_MS / 1000);
   let throughputScore = 20;
   if (currentRate < 0.5) throughputScore = 5;
   else if (currentRate < 1) throughputScore = 10;
@@ -228,9 +230,9 @@ function log(level: LogPayload['level'], category: LogPayload['category'], event
 function sendConnectionStatus(): void {
   const now = performance.now();
   
-  // 计算消息速率：清理过期时间戳，统计窗口内消息数
+  // 计算消息速率：清理过期时间戳，统计窗口内每秒平均消息数
   messageTimestamps = messageTimestamps.filter(t => now - t < MESSAGE_RATE_WINDOW_MS);
-  const messageRate = messageTimestamps.length; // 每秒消息数
+  const messageRate = Number((messageTimestamps.length / (MESSAGE_RATE_WINDOW_MS / 1000)).toFixed(2));
   
   // 计算平均延迟
   const avgLatency = latencyHistory.length > 0 
@@ -313,6 +315,7 @@ async function connect(symbol: string): Promise<void> {
     currentSymbol = symbol;
     orderBookManager = new OrderBookManager(symbol);
     tradeBatch = [];
+    seenTradeIds.clear();
 
     try {
       if (prevSymbol) {
@@ -343,6 +346,7 @@ async function connect(symbol: string): Promise<void> {
   // 重置所有状态（切换币种时很重要）
   currentSymbol = symbol;
   orderBookManager = new OrderBookManager(symbol);
+  seenTradeIds.clear();
   connectionState = 'connecting';
   reconnectAttempts = 0;
   gapCount = 0;
@@ -551,26 +555,32 @@ async function fetchSnapshot(symbol: string): Promise<void> {
         if (tradesResp.ok) {
           const rows = await tradesResp.json();
           if (Array.isArray(rows) && rows.length > 0) {
+            const chronological = rows.slice(0, 25).reverse();
             const mapped: Trade[] = [];
-            for (const t of rows.slice(0, 25)) {
+            for (const t of chronological) {
               const p = Number(t.price);
               const q = Number(t.quantity);
-              if (p > 0) {
-                orderBookManager?.addTrade(p, q > 0 ? q : 0, t.timestamp ? new Date(t.timestamp).getTime() : Date.now());
+              const tradeId = String(t.trade_id || `${t.timestamp || ''}-${p}-${q}`);
+              if (p > 0 && !seenTradeIds.has(tradeId)) {
+                if (seenTradeIds.size >= MAX_SEEN_TRADES) seenTradeIds.clear();
+                seenTradeIds.add(tradeId);
+                const tradeTs = t.timestamp ? new Date(t.timestamp).getTime() : Date.now();
+                orderBookManager?.addTrade(p, q > 0 ? q : 0, tradeTs);
                 mapped.push({
-                  id: String(t.trade_id || `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`),
+                  id: tradeId,
                   symbol: t.symbol,
                   price: String(p),
                   quantity: String(q > 0 ? q : 0),
                   quoteQty: String(p * (q > 0 ? q : 0)),
-                  time: t.timestamp ? new Date(t.timestamp).getTime() : Date.now(),
+                  time: tradeTs,
                   isBuyerMaker: t.side === 'SELL',
                   localReceiveTime: performance.now(),
                 });
               }
             }
             if (mapped.length > 0) {
-              sendMessage<TradeUpdatePayload>('TRADE_UPDATE', { trades: mapped });
+              // UI recentTrades expects newest first at index 0
+              sendMessage<TradeUpdatePayload>('TRADE_UPDATE', { trades: [...mapped].reverse() });
             }
           }
         }
@@ -630,22 +640,23 @@ function handleMessage(data: unknown): void {
     if (t && (!currentSymbol || String(t.symbol || '').toUpperCase() === currentSymbol.toUpperCase())) {
       const price = Number(t.price);
       const quantity = Number(t.quantity);
-      if (price > 0) {
-        orderBookManager?.addTrade(price, quantity > 0 ? quantity : 0, Date.now());
+      const tradeId = String(t.trade_id || `${t.timestamp || ''}-${price}-${quantity}`);
+      if (price > 0 && !seenTradeIds.has(tradeId)) {
+        if (seenTradeIds.size >= MAX_SEEN_TRADES) seenTradeIds.clear();
+        seenTradeIds.add(tradeId);
+        const tradeTs = t.timestamp ? new Date(t.timestamp).getTime() : Date.now();
+        orderBookManager?.addTrade(price, quantity > 0 ? quantity : 0, tradeTs);
         const trade: Trade = {
-          id: String(t.trade_id || `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`),
+          id: tradeId,
           symbol: t.symbol,
           price: String(price),
           quantity: String(quantity > 0 ? quantity : 0),
           quoteQty: String(price * (quantity > 0 ? quantity : 0)),
-          time: t.timestamp ? new Date(t.timestamp).getTime() : Date.now(),
+          time: tradeTs,
           isBuyerMaker: t.side === 'SELL',
           localReceiveTime: performance.now(),
         };
         tradeBatch.push(trade);
-        // (2026-11-23 review P3) 不在此处立即 flush：100ms 批处理定时器负责
-        // 发送（sendTradeBatch 自带空批守卫）。旧的逐笔立即发送让定时器
-        // 永远只发得出空批，批处理形同虚设。
       }
     }
     return;

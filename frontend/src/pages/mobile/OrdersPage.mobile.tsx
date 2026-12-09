@@ -64,7 +64,7 @@ function OrderCard({ order, onCancel, onSelect }: {
     <div className={styles.orderCard} onClick={() => onSelect?.(order)}>
       <div className={styles.cardHeader}>
         <div className={styles.symbolRow}>
-          <span className={styles.symbolName}>{order.symbol.replace('USDT', '')}</span>
+          <span className={styles.symbolName}>{order.symbol.replace(/-(USD|USDT|USDC)$/i, '').replace('USDT', '')}</span>
           <span className={styles.symbolQuote}>/{currency}</span>
           <span className={`${styles.sideBadge} ${isBuy ? styles.buy : styles.sell}`}>
             {isBuy ? 'BUY' : 'SELL'}
@@ -137,7 +137,7 @@ function TradeCard({ fill, order }: {
     <div className={styles.tradeCard}>
       <div className={styles.cardHeader}>
         <div className={styles.symbolRow}>
-          <span className={styles.symbolName}>{order.symbol.replace('USDT', '')}</span>
+          <span className={styles.symbolName}>{order.symbol.replace(/-(USD|USDT|USDC)$/i, '').replace('USDT', '')}</span>
           <span className={styles.symbolQuote}>/{currency}</span>
           <span className={`${styles.sideBadge} ${isBuy ? styles.buy : styles.sell}`}>
             {isBuy ? 'BUY' : 'SELL'}
@@ -161,7 +161,7 @@ function TradeCard({ fill, order }: {
         </div>
         <div className={styles.tradeItem}>
           <span className={styles.tradeLabel}>Fee</span>
-          <span className={`${styles.tradeValue} tabular-nums`}>${parseFloat(fill.fee).toFixed(4)}</span>
+          <span className={`${styles.tradeValue} tabular-nums`}>{currencySymbol}{parseFloat(fill.fee).toFixed(4)}</span>
         </div>
       </div>
     </div>
@@ -182,7 +182,7 @@ export function MobileOrdersPage() {
   , [orders]);
 
   const historyOrders = useMemo(() =>
-    orders.filter(o => ['filled', 'cancelled', 'rejected'].includes(o.status))
+    orders.filter(o => ['filled', 'cancelled', 'rejected', 'expired', 'triggered'].includes(o.status))
       .sort((a, b) => b.updatedAt - a.updatedAt)
   , [orders]);
 

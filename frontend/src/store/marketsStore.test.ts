@@ -84,9 +84,9 @@ describe('tickSizeForPrice', () => {
 
   it('uses multi-tier ticks for CRYPTO spot', () => {
     expect(tickSizeForPrice('CRYPTO', 95000)).toBe(0.01);
-    expect(tickSizeForPrice('CRYPTO', 2.4)).toBe(0.001);
-    expect(tickSizeForPrice('CRYPTO', 0.35)).toBe(0.0001);
-    expect(tickSizeForPrice('CRYPTO', 0.005)).toBe(0.000001);
+    expect(tickSizeForPrice('CRYPTO', 2.4)).toBe(0.0001);
+    expect(tickSizeForPrice('CRYPTO', 0.35)).toBe(0.00001);
+    expect(tickSizeForPrice('CRYPTO', 0.005)).toBe(0.00000001);
   });
 });
 

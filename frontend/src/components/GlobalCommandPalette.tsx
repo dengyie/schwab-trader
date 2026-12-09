@@ -5,6 +5,7 @@ import { useI18n } from '../i18n';
 import { marketCodeOfSymbol, useMarketsStore } from '../store/marketsStore';
 import { useWatchlistStore } from '../store/watchlistStore';
 import { useWalletStore } from '../store/walletStore';
+import { toggleResolvedTheme } from '../utils/theme';
 
 interface GlobalCommandPaletteProps {
   isOpen: boolean;
@@ -109,21 +110,20 @@ export function GlobalCommandPalette({ isOpen, onOpenChange }: GlobalCommandPale
     if (item.id.startsWith('sym:')) {
       const symbol = item.id.slice(4);
       const currency = useMarketsStore.getState().currencyOf(symbol);
-      useWatchlistStore.getState().addSymbol({
+      const targetMarket = marketCodeOfSymbol(symbol, markets);
+      useMarketsStore.getState().setActiveMarket(targetMarket);
+      const wl = useWatchlistStore.getState();
+      wl.addSymbol({
         symbol,
         baseAsset: symbol,
         quoteAsset: currency,
       });
-      useWatchlistStore.getState().setSelectedSymbol(symbol);
+      wl.setSelectedSymbol(symbol);
       navigate('/trade');
       return;
     }
     if (item.id === 'act:theme') {
-      const root = document.documentElement;
-      const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
-      root.setAttribute('data-theme', next);
-      root.classList.toggle('dark', next === 'dark');
-      localStorage.setItem('theme', next);
+      toggleResolvedTheme();
       return;
     }
     if (item.id === 'act:lang') {

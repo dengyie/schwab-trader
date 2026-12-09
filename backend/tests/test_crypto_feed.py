@@ -168,3 +168,80 @@ def test_crypto_leaders_and_endpoints_hermetic_when_disabled(monkeypatch):
     r_trades = client.get("/api/market/trades?symbol=BTC-USD", headers=AUTH)
     assert r_trades.status_code == 200
     assert isinstance(r_trades.json(), list)
+
+
+def test_coinbase_product_maps_stable_quotes():
+    assert CryptoFeedService._coinbase_product("BTC-USD") == "BTC-USD"
+    assert CryptoFeedService._coinbase_product("ETH-USDT") == "ETH-USD"
+    assert CryptoFeedService._coinbase_product("SOL-USDC") == "SOL-USD"
+
+
+def test_multi_market_decorate_quote_preserves_crypto_book():
+    from datetime import datetime, timezone
+    from app.models.trading import Quote
+
+    class _WipingUsFeed:
+        def decorate_quote(self, _q):
+            raise AssertionError("US decorator must not run on CRYPTO quotes")
+
+    mm = MultiMarketFeed(_WipingUsFeed(), _WipingUsFeed())
+    q = Quote(
+        symbol="DOGE-USD",
+        bid=0.35,
+        ask=0.36,
+        bid_size=1200.0,
+        ask_size=900.0,
+        last=0.355,
+        timestamp=datetime.now(timezone.utc),
+        market="CRYPTO",
+        currency="USD",
+        book_available=True,
+        source="coinbase",
+    )
+    out = mm.decorate_quote(q)
+    assert out is q and out.book_available is True and out.bid == 0.35
+
+
+def test_crypto_quote_fetch_does_not_freeze_order_book():
+    feed = CryptoFeedService(symbols=["BTC-USD"], enabled=True)
+    fake_client = _FakeClient({
+        "/products/BTC-USD/stats": _FakeResp(200, {
+            "open": "46000", "high": "48000", "low": "45000", "last": "47000", "volume": "100",
+        }),
+        "/products/BTC-USD/ticker": _FakeResp(200, {
+            "price": "47010", "bid": "47009", "ask": "47011", "size": "0.1", "volume": "100", "time": "2026-12-08T18:00:00Z",
+        }),
+        "/products/BTC-USD/book": _FakeResp(200, {
+            "bids": [["47009", "0.5"]], "asks": [["47011", "0.4"]],
+        }),
+    })
+    feed._get_client = lambda: fake_client  # type: ignore[method-assign]
+
+    # Quote-only fetch must NOT populate _book_fetched_at or overwrite L2 book cache.
+    q = feed.get_latest_quote("BTC-USD")
+    assert q is not None and q.last == 47010.0
+    book = feed.get_order_book("BTC-USD")
+    assert book is not None and book["bids"] == [["47009", "0.5"]]
+
+
+def test_ensure_daily_stats_accepts_more_than_8_symbols_and_caches_404():
+    syms = [f"COIN{i}-USD" for i in range(10)]
+    feed = CryptoFeedService(symbols=syms, enabled=True)
+    calls = []
+
+    class _MultiStatsClient:
+        def get(self, url, params=None):
+            calls.append(url)
+            if "COIN9-USD" in url:
+                return _FakeResp(404, {})
+            return _FakeResp(200, {"open": "10", "high": "12", "low": "9", "last": "11", "volume": "50"})
+
+        def close(self):
+            pass
+
+    feed._get_client = lambda: _MultiStatsClient()  # type: ignore[method-assign]
+    feed.ensure_daily_stats(syms)
+    assert len(calls) == 10
+    assert feed.get_daily_stats("COIN8-USD")["day_high"] == 12.0
+    assert feed._is_coinbase_unsupported("COIN9-USD") is True
+

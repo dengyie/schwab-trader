@@ -43,6 +43,7 @@ class YahooFinanceAdapter:
     TIMEFRAME_MAP: Dict[str, Tuple[str, Optional[str]]] = dict(YAHOO_TIMEFRAME_MAP)
 
     _shared_client: Optional[httpx.Client] = None
+    _client_lock = threading.Lock()
 
     _KNOWN_YAHOO_SUFFIXES = {"HK", "T", "SS", "SH", "SZ"}
 
@@ -60,6 +61,9 @@ class YahooFinanceAdapter:
         (2026-11-23 second review P2-A).
         """
         text = symbol.upper().replace("/", "-")
+        for stable_suffix in ("-USDT", "-USDC"):
+            if text.endswith(stable_suffix):
+                return f"{text[:-len(stable_suffix)]}-USD"
         base, _, suffix = text.rpartition(".")
         if base and suffix not in YahooFinanceAdapter._KNOWN_YAHOO_SUFFIXES:
             # A trailing dot that isn't a known exchange suffix is a US
@@ -67,30 +71,40 @@ class YahooFinanceAdapter:
             return f"{base}-{suffix}"
         return text
 
+    @staticmethod
+    def _bar_decimals(ref_price: float) -> int:
+        if ref_price < 0.01:
+            return 8
+        if ref_price < 1.0:
+            return 6
+        return 4
+
     @classmethod
     def get_client(cls) -> httpx.Client:
         # Reuse the pooled client unless it is gone or was closed. ``is_closed``
         # only exists on the real object, so anything else cached here (a test
         # double that leaked in, for instance) is discarded rather than
         # trusted -- a stale non-client would break every later fetch.
-        client = cls._shared_client
-        if client is None or not isinstance(client, httpx.Client) or client.is_closed:
-            cls._shared_client = httpx.Client(
-                headers=cls.HEADERS,
-                timeout=httpx.Timeout(connect=2.5, read=3.5, write=2.5, pool=5.0),
-                limits=httpx.Limits(max_keepalive_connections=15, max_connections=30),
-                http2=False
-            )
-        return cls._shared_client
+        with cls._client_lock:
+            client = cls._shared_client
+            if client is None or not isinstance(client, httpx.Client) or client.is_closed:
+                cls._shared_client = httpx.Client(
+                    headers=cls.HEADERS,
+                    timeout=httpx.Timeout(connect=2.5, read=3.5, write=2.5, pool=5.0),
+                    limits=httpx.Limits(max_keepalive_connections=15, max_connections=30),
+                    http2=False
+                )
+            return cls._shared_client
 
     @classmethod
     def close_client(cls) -> None:
-        if cls._shared_client is not None and not cls._shared_client.is_closed:
-            try:
-                cls._shared_client.close()
-            except Exception:
-                pass
-            cls._shared_client = None
+        with cls._client_lock:
+            if cls._shared_client is not None and not cls._shared_client.is_closed:
+                try:
+                    cls._shared_client.close()
+                except Exception:
+                    pass
+                cls._shared_client = None
 
     # -- IP throttling observability ---------------------------------------
     # Yahoo has no official rate-limit contract: it throttles per IP, and a
@@ -265,6 +279,8 @@ class YahooFinanceAdapter:
                 params.pop("range", None)
                 params["period1"] = int(period1)
                 params["period2"] = int(period2 if period2 is not None else int(time.time()))
+            if "period1" in params and "period2" in params and int(params["period1"]) >= int(params["period2"]):
+                return []
             resp = cli.get(url, params=params)
             resp.raise_for_status()
             data = resp.json()
@@ -305,17 +321,14 @@ class YahooFinanceAdapter:
                 if None in (t, o, h, l, c):
                     continue
 
+                prec = cls._bar_decimals(float(c))
                 raw_bars.append(
                     Bar(
                         time=int(t),
-                        # 4 decimals, matching the defeatbeta source and the
-                        # sub-penny US tick (0.0001) + HK 0.001 tick: rounding
-                        # Yahoo to 2 places silently mangled sub-dollar and
-                        # low-priced HK names (2026-11-23 review P3).
-                        open=round(float(o), 4),
-                        high=round(float(h), 4),
-                        low=round(float(l), 4),
-                        close=round(float(c), 4),
+                        open=round(float(o), prec),
+                        high=round(float(h), prec),
+                        low=round(float(l), prec),
+                        close=round(float(c), prec),
                         volume=float(v)
                     )
                 )

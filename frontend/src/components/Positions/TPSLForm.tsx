@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { useI18n } from '../../i18n';
 import { useAutomationStore } from '../../store/automationStore';
+import { useMarketsStore } from '../../store/marketsStore';
 import { toast } from '../Toast';
 import { Icon } from '../Icon';
 import styles from './TPSLForm.module.css';
@@ -17,6 +18,7 @@ interface TPSLFormProps {
 export function TPSLForm({ symbol, onClose }: TPSLFormProps) {
   const { t } = useI18n();
   const addTrigger = useAutomationStore((state) => state.addTrigger);
+  const quoteCurrency = useMarketsStore((s) => s.currencyOf(symbol));
 
   const [tpPrice, setTpPrice] = useState('');
   const [slPrice, setSlPrice] = useState('');
@@ -113,7 +115,7 @@ export function TPSLForm({ symbol, onClose }: TPSLFormProps) {
               onChange={(e) => setTpPrice(e.target.value)}
               placeholder={t.automation.form.triggerPrice}
             />
-            <span className={styles.suffix}>USD</span>
+            <span className={styles.suffix}>{quoteCurrency}</span>
           </div>
         </div>
 
@@ -128,7 +130,7 @@ export function TPSLForm({ symbol, onClose }: TPSLFormProps) {
               onChange={(e) => setSlPrice(e.target.value)}
               placeholder={t.automation.form.triggerPrice}
             />
-            <span className={styles.suffix}>USD</span>
+            <span className={styles.suffix}>{quoteCurrency}</span>
           </div>
         </div>
 

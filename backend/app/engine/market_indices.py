@@ -70,9 +70,22 @@ _quote_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _sparkline_cache: Dict[str, Tuple[float, List[float]]] = {}
 _crypto_macro_cache: Optional[Tuple[float, Dict[str, Any]]] = None
 _crypto_leaders_cache: Optional[Tuple[float, List[Dict[str, Any]]]] = None
+_macro_failed_at: float = 0.0
+_leaders_failed_at: float = 0.0
+_FAILURE_COOLDOWN = 60.0
 _refresh_lock = threading.Lock()
 _macro_refresh_lock = threading.Lock()
 _leaders_refresh_lock = threading.Lock()
+_FETCH_POOL: Optional[ThreadPoolExecutor] = None
+_POOL_LOCK = threading.Lock()
+
+
+def _get_fetch_pool() -> ThreadPoolExecutor:
+    global _FETCH_POOL
+    with _POOL_LOCK:
+        if _FETCH_POOL is None:
+            _FETCH_POOL = ThreadPoolExecutor(max_workers=_FETCH_WORKERS, thread_name_prefix="idx-fetch")
+        return _FETCH_POOL
 
 
 def _ttl_for(market_code: str) -> float:
@@ -170,28 +183,37 @@ def _fetch_crypto_macro_raw() -> Optional[Dict[str, Any]]:
 
 
 def _get_crypto_macro(now: float) -> Optional[Dict[str, Any]]:
-    global _crypto_macro_cache
+    global _crypto_macro_cache, _macro_failed_at
     with _cache_lock:
         hit = _crypto_macro_cache
+        failed_at = _macro_failed_at
     if hit is not None and (now - hit[0] < _CRYPTO_MACRO_TTL):
         return dict(hit[1])
     if not settings.intl_market_data_enabled:
+        return dict(hit[1]) if hit is not None else None
+    if failed_at and (now - failed_at < _FAILURE_COOLDOWN):
         return dict(hit[1]) if hit is not None else None
 
     with _macro_refresh_lock:
         with _cache_lock:
             hit = _crypto_macro_cache
-        if hit is not None and (time.time() - hit[0] < _CRYPTO_MACRO_TTL):
+            failed_at = _macro_failed_at
+        now_inner = time.time()
+        if hit is not None and (now_inner - hit[0] < _CRYPTO_MACRO_TTL):
             return dict(hit[1])
+        if failed_at and (now_inner - failed_at < _FAILURE_COOLDOWN):
+            return dict(hit[1]) if hit is not None else None
         fresh = _fetch_crypto_macro_raw()
         ts = time.time()
         with _cache_lock:
             if fresh:
+                _macro_failed_at = 0.0
                 # Merge over stale fields if one of the two upstreams failed transiently
                 merged = dict(_crypto_macro_cache[1]) if _crypto_macro_cache else {}
                 merged.update(fresh)
                 _crypto_macro_cache = (ts, merged)
                 return dict(merged)
+            _macro_failed_at = ts
             return dict(_crypto_macro_cache[1]) if _crypto_macro_cache else None
 
 
@@ -207,28 +229,25 @@ def _refresh_stale_indices(stale_defs: List[IndexDef], now: float) -> None:
         if not still_stale:
             return
 
-        pool = ThreadPoolExecutor(max_workers=_FETCH_WORKERS, thread_name_prefix="idx-fetch")
-        try:
-            futures = {pool.submit(_fetch_one_index, idx, now): idx for idx in still_stale}
-            done, not_done = wait_futures(futures.keys(), timeout=10.0)
-            for fut in not_done:
-                idx = futures[fut]
-                logger.warning("Index fetch timed out for %s", idx.symbol)
-            for fut in done:
-                idx = futures[fut]
-                try:
-                    q_data, sp = fut.result()
-                except Exception as exc:
-                    logger.warning("Index fetch failed for %s: %s", idx.symbol, exc)
-                    continue
-                ts = time.time()
-                with _cache_lock:
-                    if q_data is not None:
-                        _quote_cache[idx.symbol] = (ts, q_data)
-                    if sp is not None:
-                        _sparkline_cache[idx.symbol] = (ts, sp)
-        finally:
-            pool.shutdown(wait=False, cancel_futures=True)
+        pool = _get_fetch_pool()
+        futures = {pool.submit(_fetch_one_index, idx, now): idx for idx in still_stale}
+        done, not_done = wait_futures(futures.keys(), timeout=10.0)
+        for fut in not_done:
+            idx = futures[fut]
+            logger.warning("Index fetch timed out for %s", idx.symbol)
+        for fut in done:
+            idx = futures[fut]
+            try:
+                q_data, sp = fut.result()
+            except Exception as exc:
+                logger.warning("Index fetch failed for %s: %s", idx.symbol, exc)
+                continue
+            ts = time.time()
+            with _cache_lock:
+                if q_data is not None:
+                    _quote_cache[idx.symbol] = (ts, q_data)
+                if sp is not None:
+                    _sparkline_cache[idx.symbol] = (ts, sp)
 
 
 def get_global_indices(feed: Any = None) -> Dict[str, Any]:
@@ -236,14 +255,12 @@ def get_global_indices(feed: Any = None) -> Dict[str, Any]:
     now = time.time()
 
     macro_future = None
-    macro_pool = None
     if settings.intl_market_data_enabled:
         # Refresh crypto macro concurrently when stale so cold-start latency doesn't stack.
         with _cache_lock:
             macro_stale = _crypto_macro_cache is None or (now - _crypto_macro_cache[0] >= _CRYPTO_MACRO_TTL)
         if macro_stale:
-            macro_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="crypto-macro")
-            macro_future = macro_pool.submit(_get_crypto_macro, now)
+            macro_future = _get_fetch_pool().submit(_get_crypto_macro, now)
 
     if settings.intl_market_data_enabled:
         with _cache_lock:
@@ -260,9 +277,6 @@ def get_global_indices(feed: Any = None) -> Dict[str, Any]:
         except Exception:
             with _cache_lock:
                 crypto_macro = dict(_crypto_macro_cache[1]) if _crypto_macro_cache else None
-        finally:
-            if macro_pool is not None:
-                macro_pool.shutdown(wait=False, cancel_futures=True)
     else:
         crypto_macro = _get_crypto_macro(now)
 
@@ -376,10 +390,11 @@ def _fetch_crypto_leaders_raw() -> Optional[List[Dict[str, Any]]]:
 
 def get_crypto_leaders() -> Dict[str, Any]:
     """Return cached top tradable crypto assets by market cap + macro snapshot."""
-    global _crypto_leaders_cache
+    global _crypto_leaders_cache, _leaders_failed_at
     now = time.time()
     with _cache_lock:
         hit = _crypto_leaders_cache
+        failed_at = _leaders_failed_at
     if hit is not None and (now - hit[0] < _CRYPTO_LEADERS_TTL):
         return {
             "updated_at": int(hit[0] * 1000),
@@ -392,38 +407,60 @@ def get_crypto_leaders() -> Dict[str, Any]:
             "leaders": [dict(r) for r in hit[1]] if hit else [],
             "macro": _get_crypto_macro(now),
         }
+    if failed_at and (now - failed_at < _FAILURE_COOLDOWN):
+        return {
+            "updated_at": int((hit[0] if hit else now) * 1000),
+            "leaders": [dict(r) for r in hit[1]] if hit else [],
+            "macro": _get_crypto_macro(now),
+        }
 
     with _leaders_refresh_lock:
         with _cache_lock:
             hit = _crypto_leaders_cache
-        if hit is not None and (time.time() - hit[0] < _CRYPTO_LEADERS_TTL):
+            failed_at = _leaders_failed_at
+        now_inner = time.time()
+        if hit is not None and (now_inner - hit[0] < _CRYPTO_LEADERS_TTL):
             return {
                 "updated_at": int(hit[0] * 1000),
                 "leaders": [dict(r) for r in hit[1]],
-                "macro": _get_crypto_macro(time.time()),
+                "macro": _get_crypto_macro(now_inner),
+            }
+        if failed_at and (now_inner - failed_at < _FAILURE_COOLDOWN):
+            return {
+                "updated_at": int((hit[0] if hit else now_inner) * 1000),
+                "leaders": [dict(r) for r in hit[1]] if hit else [],
+                "macro": _get_crypto_macro(now_inner),
             }
         fresh = _fetch_crypto_leaders_raw()
         ts = time.time()
         with _cache_lock:
             if fresh:
+                _leaders_failed_at = 0.0
                 _crypto_leaders_cache = (ts, fresh)
                 leaders = [dict(r) for r in fresh]
+                stamp = ts
             elif _crypto_leaders_cache is not None:
+                _leaders_failed_at = ts
                 leaders = [dict(r) for r in _crypto_leaders_cache[1]]
+                stamp = _crypto_leaders_cache[0]
             else:
+                _leaders_failed_at = ts
                 leaders = []
+                stamp = ts
     return {
-        "updated_at": int(now * 1000),
+        "updated_at": int(stamp * 1000),
         "leaders": leaders,
-        "macro": _get_crypto_macro(now),
+        "macro": _get_crypto_macro(stamp),
     }
 
 
 def clear_indices_cache() -> None:
     """Reset in-memory index caches (used by tests)."""
-    global _crypto_macro_cache, _crypto_leaders_cache
+    global _crypto_macro_cache, _crypto_leaders_cache, _macro_failed_at, _leaders_failed_at
     with _cache_lock:
         _quote_cache.clear()
         _sparkline_cache.clear()
         _crypto_macro_cache = None
         _crypto_leaders_cache = None
+        _macro_failed_at = 0.0
+        _leaders_failed_at = 0.0

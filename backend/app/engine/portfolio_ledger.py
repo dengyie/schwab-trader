@@ -106,7 +106,7 @@ class PortfolioLedger:
                 if self.portfolio.cash < total_debit_usd:
                     return False
 
-                self.portfolio.cash = round(self.portfolio.cash - total_debit_usd, 4)
+                self.portfolio.cash = round(self.portfolio.cash - total_debit_usd, 8)
                 if symbol not in self.portfolio.positions:
                     self.portfolio.positions[symbol] = Position(
                         symbol=symbol,
@@ -115,7 +115,7 @@ class PortfolioLedger:
                         current_price=trade.price,
                         market=market.code,
                         currency=currency,
-                        cost_basis_usd=round(trade_total_usd, 4),
+                        cost_basis_usd=round(trade_total_usd, 8),
                         bought_on=local_date(market),
                     )
                 else:
@@ -127,7 +127,7 @@ class PortfolioLedger:
                         )
                     pos.quantity = new_qty
                     pos.current_price = trade.price
-                    pos.cost_basis_usd = round(pos.cost_basis_usd + trade_total_usd, 4)
+                    pos.cost_basis_usd = round(pos.cost_basis_usd + trade_total_usd, 8)
                     pos.market = market.code
                     pos.currency = currency
                     pos.bought_on = local_date(market)
@@ -139,8 +139,8 @@ class PortfolioLedger:
 
                 exec_qty = min(trade.quantity, pos.quantity)
                 exec_total_usd = trade.price * exec_qty * rate
-                net_proceeds_usd = round(exec_total_usd - trade.commission, 4)
-                self.portfolio.cash = round(self.portfolio.cash + net_proceeds_usd, 4)
+                net_proceeds_usd = round(exec_total_usd - trade.commission, 8)
+                self.portfolio.cash = round(self.portfolio.cash + net_proceeds_usd, 8)
 
                 # Realized P&L: prorate the USD cost basis of the units sold.
                 portion = exec_qty / pos.quantity if pos.quantity > 1e-10 else 1.0
@@ -151,13 +151,13 @@ class PortfolioLedger:
                 native_commission = trade.commission / rate if rate else trade.commission
                 native_realized = (trade.price - pos.avg_cost) * exec_qty - native_commission
 
-                pos.realized_pnl = round(pos.realized_pnl + native_realized, 4)
-                pos.realized_pnl_usd = round(pos.realized_pnl_usd + realized_usd, 4)
+                pos.realized_pnl = round(pos.realized_pnl + native_realized, 8)
+                pos.realized_pnl_usd = round(pos.realized_pnl_usd + realized_usd, 8)
                 self.portfolio.realized_pnl = round(
-                    self.portfolio.realized_pnl + realized_usd, 4
+                    self.portfolio.realized_pnl + realized_usd, 8
                 )
 
-                pos.cost_basis_usd = round(max(0.0, pos.cost_basis_usd - cost_basis_sold), 4)
+                pos.cost_basis_usd = round(max(0.0, pos.cost_basis_usd - cost_basis_sold), 8)
                 pos.quantity = round(pos.quantity - exec_qty, 8)
                 pos.current_price = trade.price
 

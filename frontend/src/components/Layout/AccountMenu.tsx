@@ -3,6 +3,13 @@ import { Link } from 'react-router-dom';
 import { useAuthStore } from '../../store/authStore';
 import { useI18n } from '../../i18n';
 import { Icon } from '../Icon';
+import {
+  getStoredThemePreference,
+  resolveTheme,
+  toggleResolvedTheme,
+  THEME_CHANGE_EVENT,
+  type ResolvedTheme,
+} from '../../utils/theme';
 import styles from './AccountMenu.module.css';
 
 export const AccountMenu: React.FC = () => {
@@ -11,19 +18,17 @@ export const AccountMenu: React.FC = () => {
   const [isOpen, setIsOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    const stored = localStorage.getItem('theme');
-    if (stored === 'light' || stored === 'dark') return stored;
-    if (typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches) return 'dark';
-    return 'dark';
-  });
+  const [theme, setTheme] = useState<ResolvedTheme>(() =>
+    resolveTheme(getStoredThemePreference()),
+  );
 
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
-    localStorage.setItem('theme', theme);
-  }, [theme]);
+    const sync = () => setTheme(resolveTheme(getStoredThemePreference()));
+    window.addEventListener(THEME_CHANGE_EVENT, sync);
+    return () => window.removeEventListener(THEME_CHANGE_EVENT, sync);
+  }, []);
 
-  const toggleTheme = () => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
+  const toggleTheme = () => setTheme(toggleResolvedTheme());
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {

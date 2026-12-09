@@ -22,7 +22,7 @@ export function TradeOverview({ onTradeClick }: TradeOverviewProps) {
   const balances = useWalletStore((state) => state.balances);
   const brokerMetrics = useWalletStore((state) => state.brokerMetrics);
 
-  const baseAsset = selectedSymbol.replace('/USD', '').replace('USDT', '');
+  const baseAsset = selectedSymbol.replace(/-(USD|USDT|USDC|BTC|ETH)$/i, '').replace(/\/(USD|USDT|USDC)$/i, '').replace(/USDT$/i, '');
   const currentPosition = positions.get(selectedSymbol);
   const isClosed = dataConfidence?.level === 'closed';
 

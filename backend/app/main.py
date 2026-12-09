@@ -22,6 +22,7 @@ from app.engine.portfolio_ledger import PortfolioLedger
 from app.engine.matching_engine import VirtualMatchingEngine
 from app.engine.state_store import JsonStateStore, resolve_state_dir
 from app.engine.market_feed import MarketFeedService
+from app.adapters.yahoo_adapter import YahooFinanceAdapter
 from app.engine.alpaca_market_feed import AlpacaMarketFeedService
 from app.engine.alpaca_broker import AlpacaPaperBroker
 from app.engine.base_broker import BaseBroker
@@ -330,6 +331,7 @@ async def lifespan(app: FastAPI):
     except (asyncio.CancelledError, asyncio.TimeoutError):
         pass
     await feed.stop()
+    YahooFinanceAdapter.close_client()
     # Flush the virtual book's dirty state before the process ends: steady-state
     # persistence happens at operation boundaries (submit/cancel immediate,
     # on_quote coalesced per batch), and shutdown_flush() makes one final
@@ -533,7 +535,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 if depth:
                     await websocket.send_json({"type": "DEPTH_UPDATE", "data": depth})
                 recent = await asyncio.to_thread(feed.get_recent_trades, sym)
-                for tr in reversed(recent[-20:]):
+                for tr in reversed(recent[:20]):
                     await websocket.send_json({"type": "TRADE_UPDATE", "data": tr.model_dump(mode="json")})
 
             elif action == "UNSUBSCRIBE":

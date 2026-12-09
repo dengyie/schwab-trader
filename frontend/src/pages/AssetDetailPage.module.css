@@ -697,6 +697,7 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
 }
 
 .statValue {
@@ -722,7 +723,7 @@
 
 .mainGrid {
   display: grid;
-  grid-template-columns: 1fr 360px;
+  grid-template-columns: minmax(0, 1fr) 360px;
   gap: var(--space-5);
   flex: 1;
   min-height: 0;
@@ -740,6 +741,7 @@
   background: var(--bg-secondary);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
+  min-width: 0;
   min-height: 0;
 }
 
@@ -1455,6 +1457,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+  min-width: 0;
 }
 
 .cryptoLeadersHeader {
@@ -1860,6 +1863,10 @@
     grid-template-columns: 1fr;
   }
 
+  .heroChart {
+    min-width: 0;
+  }
+
   .mainGrid {
     grid-template-columns: 1fr;
   }
@@ -1903,6 +1910,7 @@
   }
   
   .heroChart {
+    min-width: 0;
     border-left: none;
     border-right: none;
     border-top: 1px solid var(--border-subtle);
