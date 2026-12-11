@@ -202,7 +202,7 @@ jobs:
           sudo -n /usr/bin/systemctl is-active schwab-trader.service
           trap - EXIT
           rm -rf "$backup" "$stage"
-          find "$root" -maxdepth 1 -name '.staging-*' -mtime +1 -exec rm -rf {} + 2>/dev/null || true
+          find "$root" -maxdepth 1 -name '.staging-*' -mmin +60 -exec rm -rf {} + 2>/dev/null || true
           echo "Release $1-$2 activated."
           REMOTE
 
