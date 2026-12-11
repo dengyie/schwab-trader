@@ -3,7 +3,7 @@ Core domain models for US stock trading, paper simulation, and market data.
 """
 from __future__ import annotations
 from enum import Enum
-from typing import Dict, List, Optional
+from typing import Dict, List, Literal, Optional
 from datetime import datetime, timezone
 from pydantic import BaseModel, Field
 
@@ -92,6 +92,10 @@ class Trade(BaseModel):
     currency: str = "USD"
     # USD per unit of the traded currency at execution time.
     fx_rate: float = 1.0
+    source: Literal["human", "ai"] = "human"
+    ai_key_id: Optional[str] = None
+    ai_proposal_id: Optional[str] = None
+    ai_reason: Optional[str] = None
 
 
 class Order(BaseModel):
@@ -118,6 +122,10 @@ class Order(BaseModel):
     # Trailing-stop callback (venue round-trip; 'percent' | 'absolute').
     trail_value: Optional[float] = None
     trail_type: Optional[str] = None
+    source: Literal["human", "ai"] = "human"
+    ai_key_id: Optional[str] = None
+    ai_proposal_id: Optional[str] = None
+    ai_reason: Optional[str] = None
 
 
 class Position(BaseModel):

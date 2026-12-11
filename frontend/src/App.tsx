@@ -1,5 +1,6 @@
 import { useEffect, lazy, Suspense } from 'react';
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { useIsMobile } from './hooks/useMediaQuery';
 import { AdaptiveLayout } from './components/Layout';
 import { ToastContainer } from './components/Toast';
 import { useAuthStore } from './store/authStore';
@@ -14,7 +15,14 @@ const WalletPage = lazy(() => import('./pages/WalletPage').then(m => ({ default:
 const AssetDetailPage = lazy(() => import('./pages/AssetDetailPage').then(m => ({ default: m.AssetDetailPage })));
 const OrdersPage = lazy(() => import('./pages/OrdersPage').then(m => ({ default: m.OrdersPage })));
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then(m => ({ default: m.SettingsPage })));
+const AiControlPageDesktop = lazy(() => import('./pages/AiControlPage').then(m => ({ default: m.AiControlPage })));
+const AiControlPageMobile = lazy(() => import('./pages/mobile/AiControlPage.mobile').then(m => ({ default: m.AiControlPageMobile })));
 const AuthPage = lazy(() => import('./pages/AuthPage').then(m => ({ default: m.AuthPage })));
+
+function ResponsiveAiControlPage() {
+  const isMobile = useIsMobile();
+  return isMobile ? <AiControlPageMobile /> : <AiControlPageDesktop />;
+}
 
 function PageFallback() {
   // 极简加载态：chunk 拉取通常 <300ms，不值得上骨架屏。
@@ -84,6 +92,9 @@ export function App() {
       import('./store/notificationStore').then(({ useNotificationStore }) => {
         useNotificationStore.getState().clear();
       });
+      import('./store/aiControlStore').then(({ useAiControlStore }) => {
+        useAiControlStore.getState().reset();
+      });
       useAuthStore.setState({ isAuthenticated: false });
     };
     window.addEventListener('schwab:unauthorized', onUnauthorized);
@@ -109,6 +120,7 @@ export function App() {
         <Route path="/wallet" element={<PrivateRoute><WalletPage /></PrivateRoute>} />
         <Route path="/assets" element={<Navigate to="/overview" replace />} />
         <Route path="/orders" element={<PrivateRoute><OrdersPage /></PrivateRoute>} />
+        <Route path="/ai" element={<PrivateRoute><ResponsiveAiControlPage /></PrivateRoute>} />
         <Route path="/settings" element={<PrivateRoute><SettingsPage /></PrivateRoute>} />
         <Route path="/" element={<Navigate to="/overview" replace />} />
         <Route path="*" element={<Navigate to="/overview" replace />} />

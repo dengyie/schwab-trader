@@ -429,6 +429,22 @@ export const useMarketStore = create<MarketState>()(
                   }
                   void useTradingStore.getState().fetchOrders();
                   void useWalletStore.getState().fetchPortfolio();
+                } else if (backendMsg.type === 'AI_PROPOSAL_PENDING' && backendMsg.data) {
+                  void import('./aiControlStore').then(({ useAiControlStore }) => {
+                    useAiControlStore.getState().applyWsProposalPending(backendMsg.data);
+                  });
+                } else if (backendMsg.type === 'AI_PROPOSAL_RESOLVED' && backendMsg.data) {
+                  void import('./aiControlStore').then(({ useAiControlStore }) => {
+                    useAiControlStore.getState().applyWsProposalResolved(backendMsg.data);
+                  });
+                } else if (backendMsg.type === 'AI_KILL_SWITCH_CHANGED' && backendMsg.data) {
+                  void import('./aiControlStore').then(({ useAiControlStore }) => {
+                    useAiControlStore.getState().applyWsKillSwitch(backendMsg.data);
+                  });
+                } else if (backendMsg.type === 'AI_CIRCUIT_OPENED' && backendMsg.data) {
+                  void import('./aiControlStore').then(({ useAiControlStore }) => {
+                    useAiControlStore.getState().applyWsCircuitOpened(backendMsg.data);
+                  });
                 }
                 break;
               }

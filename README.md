@@ -48,6 +48,7 @@ When developing algorithmic models, AI trading agents, or intraday execution str
 | **Full-Duplex Streamer** | High-throughput WebSocket | FastAPI backend provides native WebSockets pushing Level 1 quotes, tick streams, and automated self-healing reconnections. |
 | **Virtual Matching Engine**| Realistic ledger accounting | Executes market orders against real-time Ask/Bid quotes, supports Limit and Stop orders, and enforces strict buying-power guards. |
 | **AI Model Context** | LLM Tool-Calling interface | Dedicated `/api/market/model-context` endpoint outputs real-time quotes, technical indicators (RSI/SMA), and positions in clean JSON. |
+| **AI Control Plane & MCP** | Scoped Agent Keys · HITL · Kill Switch | Issues scoped `stk_agent_...` keys protected by a 7-layer FX-normalized USD risk guard, 3-state circuit breaker, SQLite WAL audit attribution, Desktop/Mobile `/ai` console, and stdio MCP server (`app.mcp_server`). |
 | **Time-Series Matrix** | Quant pipeline exports | `ModelFeatureExporter` transforms raw bars and order-book snapshots directly into Pandas or Polars DataFrame matrices. |
 | **Multi-Market Support** | US · HK · JP · CN · CRYPTO | Enforces per-market tick tiers, board lots, `T+0`/`T+1` settlement, CN price limits (`±10%`/`±20%`), and 8-decimal fractional crypto quantities via `markets.py`. |
 | **Deep Historical K-Lines** | Uncapped cursor paging | Combines tiered `BarCache` (disk-only history segments), Yahoo v8 (`59d` ceiling), Alpaca IEX REST backfill (`2016+`), and DuckDB DefeatBeta Parquet daily fallback. |
@@ -219,7 +220,7 @@ cd ../frontend
 npx tsc --noEmit && npm test -- --run
 ```
 
-> For full architecture diagrams, multi-market rules, API/WebSocket contracts, CI/CD deployment, and current code-review findings, see **[docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md)**.
+> For full architecture diagrams, multi-market rules, API/WebSocket contracts, CI/CD deployment, and current code-review findings, see **[docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md)** and **[docs/AI-CONTROL-PLANE.md](./docs/AI-CONTROL-PLANE.md)**.
 
 Test coverage includes:
 - Virtual ledger calculations and weighted average cost tracking (Buy, Partial Sell, Close, PnL);

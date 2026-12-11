@@ -55,6 +55,10 @@ class PriceTrigger(BaseModel):
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
     triggered_at: Optional[datetime] = None
+    source: Literal["human", "ai"] = "human"
+    ai_key_id: Optional[str] = None
+    ai_proposal_id: Optional[str] = None
+    ai_reason: Optional[str] = None
 
 
 def _observed_price(quote: Quote, source: str) -> float:
@@ -85,14 +89,21 @@ class TriggerService:
         broker: BaseBroker,
         feed: Any = None,
         state_store: Optional[JsonStateStore] = None,
+        pre_execute_guard: Optional[Callable[[PriceTrigger], Optional[str]]] = None,
     ):
         self._broker = broker
         self._feed = feed
         self._store = state_store
+        self._pre_execute_guard = pre_execute_guard
         self._lock = threading.RLock()
         self._triggers: Dict[str, PriceTrigger] = {}
         self._fire_listeners: List[Callable[[PriceTrigger, Optional[Order]], None]] = []
         self._restore()
+
+    def set_pre_execute_guard(
+        self, guard: Optional[Callable[[PriceTrigger], Optional[str]]]
+    ) -> None:
+        self._pre_execute_guard = guard
 
     def register_fire_listener(
         self, listener: Callable[[PriceTrigger, Optional[Order]], None]
@@ -176,6 +187,10 @@ class TriggerService:
         quantity_value: float,
         time_in_force: str = "GTC",
         linked_trigger_id: Optional[str] = None,
+        source: Literal["human", "ai"] = "human",
+        ai_key_id: Optional[str] = None,
+        ai_proposal_id: Optional[str] = None,
+        ai_reason: Optional[str] = None,
     ) -> PriceTrigger:
         ref = resolve_symbol(symbol)
         if ref is None:
@@ -224,11 +239,38 @@ class TriggerService:
                 time_in_force=(time_in_force or "GTC").upper(),
                 linked_trigger_id=linked_trigger_id,
                 last_price=seed_price,
+                source=source,
+                ai_key_id=ai_key_id,
+                ai_proposal_id=ai_proposal_id,
+                ai_reason=ai_reason,
             )
             self._triggers[trg.id] = trg
             self._prune_terminal_locked()
             self._flush_locked()
             return trg.model_copy(deep=True)
+
+    def list_active_ai_triggers_count(self, ai_key_id: str) -> int:
+        with self._lock:
+            return sum(
+                1
+                for t in self._triggers.values()
+                if t.ai_key_id == ai_key_id and t.status in ("armed", "paused", "triggered")
+            )
+
+    def cancel_active_ai_triggers(self, reason: str = "Kill switch activated") -> int:
+        cancelled = 0
+        now = utc_now()
+        with self._lock:
+            for t in self._triggers.values():
+                if t.source == "ai" and t.status in ("armed", "paused"):
+                    t.status = "cancelled"
+                    t.status_reason = reason
+                    t.updated_at = now
+                    cancelled += 1
+            if cancelled:
+                self._prune_terminal_locked()
+                self._flush_locked()
+        return cancelled
 
     def update_status(
         self, trigger_id: str, status: Literal["armed", "paused", "cancelled"]
@@ -356,23 +398,36 @@ class TriggerService:
         for snapshot, observed in to_fire:
             submitted_order: Optional[Order] = None
             err_msg: Optional[str] = None
-            try:
-                qty = self._resolve_order_quantity(snapshot, observed)
-                limit_p = snapshot.limit_price
-                if limit_p is not None and limit_p > 0:
-                    tick = tick_size_for(market, limit_p)
-                    limit_p = round(round_to_tick(limit_p, tick), max(6, tick_decimals(tick) + 2))
-                submitted_order = self._broker.submit_order(
-                    symbol=snapshot.symbol,
-                    side=snapshot.side,
-                    order_type=snapshot.order_type,
-                    quantity=qty,
-                    price=limit_p if snapshot.order_type == OrderType.LIMIT else None,
-                    time_in_force=snapshot.time_in_force,
-                )
-            except Exception as exc:
-                err_msg = str(exc)
-                logger.warning("Server trigger %s execution failed: %s", snapshot.id, exc)
+            blocked_by_guard: Optional[str] = None
+            if snapshot.source == "ai" and self._pre_execute_guard is not None:
+                try:
+                    blocked_by_guard = self._pre_execute_guard(snapshot)
+                except Exception as exc:
+                    blocked_by_guard = f"AI guard failure: {exc}"
+            if blocked_by_guard:
+                err_msg = blocked_by_guard
+            else:
+                try:
+                    qty = self._resolve_order_quantity(snapshot, observed)
+                    limit_p = snapshot.limit_price
+                    if limit_p is not None and limit_p > 0:
+                        tick = tick_size_for(market, limit_p)
+                        limit_p = round(round_to_tick(limit_p, tick), max(6, tick_decimals(tick) + 2))
+                    submitted_order = self._broker.submit_order(
+                        symbol=snapshot.symbol,
+                        side=snapshot.side,
+                        order_type=snapshot.order_type,
+                        quantity=qty,
+                        price=limit_p if snapshot.order_type == OrderType.LIMIT else None,
+                        time_in_force=snapshot.time_in_force,
+                    )
+                    if snapshot.source == "ai" and submitted_order is not None:
+                        submitted_order.source = "ai"
+                        submitted_order.ai_key_id = snapshot.ai_key_id
+                        submitted_order.ai_reason = snapshot.ai_reason
+                except Exception as exc:
+                    err_msg = str(exc)
+                    logger.warning("Server trigger %s execution failed: %s", snapshot.id, exc)
 
             with self._lock:
                 live = self._triggers.get(snapshot.id)
@@ -388,6 +443,9 @@ class TriggerService:
                                 sibling.status = "cancelled"
                                 sibling.status_reason = "OCO cancelled by linked trigger"
                                 sibling.updated_at = utc_now()
+                    elif blocked_by_guard:
+                        live.status = "cancelled"
+                        live.status_reason = blocked_by_guard
                     else:
                         live.status = "failed"
                         live.status_reason = err_msg or "Execution failed"

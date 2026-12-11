@@ -48,6 +48,7 @@
 | **全双工行情推流** | 毫秒级低延迟推流 | FastAPI 后端建立原生 WebSocket 通道，提供实时 Level 1 深度盘口、成交流与断线自愈重连。 |
 | **真实撮合记账引擎**| 资产与购买力严密管控 | 内置本地虚拟撮合引擎，按当前 Ask 买入、Bid 卖出，支持市价单、限价单与止损单；严密拦截购买力不足等越界指令。 |
 | **AI 模型特征上下文**| LLM Tool-Calling 就绪 | 专设 `/api/market/model-context` 端点，一键导出包含实时报价、技术指标（RSI/SMA）与持仓状态的标准 JSON 上下文。 |
+| **AI 管控台与 MCP** | 分权 Agent Key · HITL · 急停 | 签发受权限范围限制的 `stk_agent_...` 凭据，经 7 层 FX 换算 USD 风控、三态熔断、SQLite 审计归因、双端 `/ai` 审批台与标准 stdio MCP Server（`app.mcp_server`）统一纳管。 |
 | **时序矩阵导出适配**| 量化数据管道标准化 | 提供 `ModelFeatureExporter`，将行情流与 Bar 序列直接转换为标准的 Pandas / Polars DataFrame 特征矩阵。 |
 | **五大市场统一规则** | US · HK · JP · CN · CRYPTO | `markets.py` 与前端 `marketsStore.ts` 对齐最小跳动阶梯、整手股数、`T+0`/`T+1`、A 股涨跌停与加密 8 位小数下单。 |
 | **深史 K 线与分层缓存**| 游标分页 + 磁盘防抖 | 结合 `BarCache`（历史段 disk-only）、Yahoo v8（59 天上限）、Alpaca IEX 档案补全（2016+）与 DuckDB DefeatBeta 日线兜底。 |
@@ -209,7 +210,7 @@ cd ../frontend
 npx tsc --noEmit && npm test -- --run
 ```
 
-> 完整的系统架构图、五大市场域名契约、REST/WS 协议、CI/CD 运维拓扑与当前代码审查路线图请见 **[docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md)**。
+> 完整的系统架构图、五大市场域名契约、REST/WS 协议、CI/CD 运维拓扑与 AI 管控设计请见 **[docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md)** 与 **[docs/AI-CONTROL-PLANE.md](./docs/AI-CONTROL-PLANE.md)**。
 
 测试范围全面覆盖：
 - 资产记账与加权持仓成本算法（买入、减仓、平仓、盈亏结算）；

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Outlet, Link, useLocation } from 'react-router-dom';
+import { AiGlobalAlertBar } from '../AiControl';
 import { DataConfidenceBar } from '../DataConfidenceBar';
 import { ThemeToggle } from '../ThemeToggle';
 import { LanguageToggle } from '../LanguageToggle';
@@ -86,6 +87,7 @@ export function DesktopLayout() {
       </header>
 
       {/* Main Content - Routes */}
+      <AiGlobalAlertBar />
       <main className={styles.main}>
         <Outlet />
       </main>

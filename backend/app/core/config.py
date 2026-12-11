@@ -46,6 +46,9 @@ class Settings(BaseModel):
     # for every REST call and for the WebSocket handshake. Empty = refuse all
     # mutating requests.
     admin_token: Optional[str] = Field(default_factory=lambda: os.getenv("ADMIN_TOKEN"))
+    # Optional dedicated pepper for HMAC-hashing Scoped Agent API Keys; falls
+    # back to ADMIN_TOKEN when unset.
+    ai_key_pepper: Optional[str] = Field(default_factory=lambda: os.getenv("AI_KEY_PEPPER"))
 
     # Session cookies are issued HttpOnly so the admin token never has to
     # live in localStorage. Secure is on for the https deployment; a plain-

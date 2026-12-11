@@ -92,6 +92,9 @@ export const useAuthStore = create<AuthState>()(
           useAutomationStore.getState().startEngine();
           void useAutomationStore.getState().fetchTriggers();
         });
+        void import('./aiControlStore').then(({ useAiControlStore }) => {
+          void useAiControlStore.getState().fetchStatus();
+        });
         return { success: true };
       },
 
@@ -126,6 +129,9 @@ export const useAuthStore = create<AuthState>()(
         import('./marketsStore').then(({ useMarketsStore }) => {
           useMarketsStore.getState().reset();
         });
+        import('./aiControlStore').then(({ useAiControlStore }) => {
+          useAiControlStore.getState().reset();
+        });
 
         set({
           user: null,
@@ -159,6 +165,9 @@ export const useAuthStore = create<AuthState>()(
           } else {
             void import('./automationStore').then(({ useAutomationStore }) => {
               void useAutomationStore.getState().fetchTriggers();
+            });
+            void import('./aiControlStore').then(({ useAiControlStore }) => {
+              void useAiControlStore.getState().fetchStatus();
             });
           }
         }

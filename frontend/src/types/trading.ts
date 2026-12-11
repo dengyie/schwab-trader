@@ -59,6 +59,10 @@ export interface PaperOrder {
   trailingType?: TrailingType;
   trailingValue?: string;
   trailingStopPrice?: string;
+  source?: 'human' | 'ai';
+  aiKeyId?: string;
+  aiProposalId?: string;
+  aiReason?: string;
 }
 
 export interface Fill {

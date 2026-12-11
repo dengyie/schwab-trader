@@ -22,11 +22,13 @@ import secrets
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Deque, Dict, Optional, Tuple
+from typing import Callable, Deque, Dict, Optional, Tuple
 
-from fastapi import Header, HTTPException, Request
+from fastapi import Depends, Header, HTTPException, Request
 
+from app.core.ai_auth import AiKeyStore, is_agent_key_token
 from app.core.config import settings
+from app.models.ai import AuthPrincipal
 
 # Token-guess throttling. The comparison is constant-time, but without a
 # failure budget an attacker can still probe the token at wire speed forever.
@@ -53,6 +55,7 @@ SESSIONS_VERSION = 1
 _sessions: Dict[str, float] = {}
 _sessions_lock = threading.Lock()
 _session_store = None  # JsonStateStore, wired from main (None = memory-only)
+_ai_key_store: Optional[AiKeyStore] = None
 
 
 def init_session_store(store) -> None:
@@ -72,6 +75,16 @@ def init_session_store(store) -> None:
                     _sessions[str(token)] = float(expiry)
             except (TypeError, ValueError):
                 continue
+
+
+def init_ai_key_store(store: Optional[AiKeyStore]) -> None:
+    """Attach the Scoped Agent API Key store wired by main/tests."""
+    global _ai_key_store
+    _ai_key_store = store
+
+
+def get_ai_key_store() -> Optional[AiKeyStore]:
+    return _ai_key_store
 
 
 def _persist_sessions_locked() -> None:
@@ -152,6 +165,11 @@ def _clear_auth_failures(ip: str) -> None:
             dq.clear()
 
 
+def clear_auth_failures_for_test() -> None:
+    with _auth_failures_lock:
+        _auth_failures.clear()
+
+
 def token_matches(provided: str | None) -> bool:
     """Constant-time comparison against the configured admin token."""
     expected = settings.admin_token
@@ -160,18 +178,84 @@ def token_matches(provided: str | None) -> bool:
     return hmac.compare_digest(provided, expected)
 
 
+def _extract_bearer(authorization: Optional[str]) -> Optional[str]:
+    if not authorization:
+        return None
+    parts = authorization.strip().split(" ", 1)
+    if len(parts) == 2 and parts[0].lower() == "bearer":
+        return parts[1].strip()
+    return None
+
+
+def _resolve_principal(
+    request: Request,
+    x_auth_token: Optional[str],
+    x_ai_key: Optional[str],
+    authorization: Optional[str],
+) -> Tuple[Optional[AuthPrincipal], Optional[str]]:
+    """Return ``(AuthPrincipal, lifecycle_forbidden_reason)``."""
+    ip = _client_ip(request)
+    bearer = _extract_bearer(authorization)
+
+    agent_candidate: Optional[str] = None
+    if is_agent_key_token(x_ai_key):
+        agent_candidate = x_ai_key
+    elif is_agent_key_token(x_auth_token):
+        agent_candidate = x_auth_token
+    elif is_agent_key_token(bearer):
+        agent_candidate = bearer
+
+    if agent_candidate is not None and _ai_key_store is not None:
+        rec, reason = _ai_key_store.verify_key(agent_candidate, client_ip=ip)
+        if rec is not None:
+            return (
+                AuthPrincipal(
+                    role="agent",
+                    auth_via="agent_key",
+                    key_id=rec.key_id,
+                    key_name=rec.name,
+                    scopes=set(rec.scopes),
+                ),
+                None,
+            )
+        if reason is not None:
+            return None, reason
+        return None, None
+
+    if x_ai_key and not is_agent_key_token(x_ai_key):
+        return None, None
+
+    header_token = x_auth_token or bearer
+    if token_matches(header_token):
+        return (
+            AuthPrincipal(role="owner", auth_via="admin_token", scopes={"*"}),
+            None,
+        )
+    if session_valid(request.cookies.get(SESSION_COOKIE)):
+        return (
+            AuthPrincipal(role="owner", auth_via="session_cookie", scopes={"*"}),
+            None,
+        )
+    if session_valid(header_token):
+        return (
+            AuthPrincipal(role="owner", auth_via="session_header", scopes={"*"}),
+            None,
+        )
+    return None, None
+
+
 def _credential_ok(request: Request, x_auth_token: str | None) -> bool:
     """Admin token (header), session cookie, or session token (header)."""
-    if token_matches(x_auth_token):
-        return True
-    if session_valid(request.cookies.get(SESSION_COOKIE)):
-        return True
-    # A session token riding in the header: only valid when it is NOT equal
-    # to the admin token (already checked above) — cheap dict probe.
-    return session_valid(x_auth_token)
+    principal, _ = _resolve_principal(request, x_auth_token, None, None)
+    return principal is not None
 
 
-def require_auth(request: Request, x_auth_token: str | None = Header(default=None)) -> None:
+def require_auth(
+    request: Request,
+    x_auth_token: str | None = Header(default=None),
+    x_ai_key: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+) -> AuthPrincipal:
     """FastAPI dependency guarding every account-facing route."""
     ip = _client_ip(request)
     now = time.time()
@@ -188,9 +272,15 @@ def require_auth(request: Request, x_auth_token: str | None = Header(default=Non
         # Fail closed: never expose trading endpoints when no token is configured.
         raise HTTPException(status_code=503, detail="ADMIN_TOKEN is not configured on the server")
 
-    if _credential_ok(request, x_auth_token):
+    principal, forbidden_reason = _resolve_principal(
+        request, x_auth_token, x_ai_key, authorization
+    )
+    if principal is not None:
         _clear_auth_failures(ip)
-        return
+        return principal
+
+    if forbidden_reason is not None:
+        raise HTTPException(status_code=403, detail=forbidden_reason)
 
     _record_auth_failure(ip)
     raise HTTPException(
@@ -198,3 +288,27 @@ def require_auth(request: Request, x_auth_token: str | None = Header(default=Non
         detail="Unauthorized",
         headers={"WWW-Authenticate": "Token"},
     )
+
+
+def require_owner(principal: AuthPrincipal = Depends(require_auth)) -> AuthPrincipal:
+    """Block all Agent API Keys on owner-only endpoints (reset, AI control plane)."""
+    if principal.role != "owner":
+        raise HTTPException(
+            status_code=403,
+            detail="Owner credentials required; agent keys cannot perform this action",
+        )
+    return principal
+
+
+def require_scope(scope: str) -> Callable[[AuthPrincipal], AuthPrincipal]:
+    """Build a FastAPI dependency enforcing a required agent scope."""
+
+    def _checker(principal: AuthPrincipal = Depends(require_auth)) -> AuthPrincipal:
+        if not principal.has_scope(scope):
+            raise HTTPException(
+                status_code=403,
+                detail=f"Missing required scope: {scope}",
+            )
+        return principal
+
+    return _checker

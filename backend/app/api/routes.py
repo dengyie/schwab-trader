@@ -16,8 +16,19 @@ import time
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
-from pydantic import BaseModel, field_validator
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field, field_validator
 
+from app.models.ai import (
+    AiGlobalPolicyPatchRequest,
+    AiKeyCreateRequest,
+    AiKeyPatchRequest,
+    AuthPrincipal,
+    CircuitResetRequest,
+    KillSwitchRequest,
+    ProposalApproveRequest,
+    ProposalRejectRequest,
+)
 from app.models.trading import (
     OrderSide, OrderType, Order, Position, Portfolio, Quote, Bar
 )
@@ -25,7 +36,7 @@ from app.engine.base_broker import BaseBroker
 from app.engine.market_indices import get_crypto_leaders, get_global_indices
 from app.adapters.model_exporter import ModelFeatureExporter
 from app.adapters.yahoo_adapter import YahooFinanceAdapter
-from app.core.auth import require_auth
+from app.core.auth import _client_ip, require_auth, require_owner, require_scope
 from app.core.config import settings
 from app.core.markets import (
     MARKETS,
@@ -117,6 +128,8 @@ class OrderRequest(BaseModel):
     # 'gtc' from the client — the backend's 'day' default expired a
     # protective stop at the session close (2026-11-16 review P1).
     time_in_force: Optional[str] = None
+    ai_reason: Optional[str] = None
+    confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
 
     @field_validator("time_in_force")
     @classmethod
@@ -171,6 +184,8 @@ class TriggerCreateRequest(BaseModel):
     quantity_value: float
     time_in_force: Optional[str] = "GTC"
     linked_trigger_id: Optional[str] = None
+    ai_reason: Optional[str] = None
+    confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
 
     @field_validator("side", mode="before")
     @classmethod
@@ -312,7 +327,15 @@ def _position_payload(pos: Position, fx_rates: Dict[str, float]) -> Dict[str, An
     }
 
 
-def create_api_router(broker: BaseBroker, feed: Any, trigger_service: Any = None) -> APIRouter:
+def create_api_router(
+    broker: BaseBroker,
+    feed: Any,
+    trigger_service: Any = None,
+    ai_key_store: Any = None,
+    ai_audit: Any = None,
+    ai_guard: Any = None,
+    on_key_revoked: Any = None,
+) -> APIRouter:
     actual_feed = feed
 
     router = APIRouter(prefix="/api")
@@ -364,6 +387,60 @@ def create_api_router(broker: BaseBroker, feed: Any, trigger_service: Any = None
                 pass
         return {"USD": 1.0}
 
+    def _usd_per_unit(currency: str) -> float:
+        return float(_fx_rates().get((currency or "USD").upper(), 1.0) or 1.0)
+
+    def _stamp_order_dict(payload: Dict[str, Any]) -> Dict[str, Any]:
+        if ai_audit is None:
+            return payload
+        oid = payload.get("order_id")
+        if not oid:
+            return payload
+        attr = ai_audit.get_order_attribution(oid)
+        if attr:
+            payload["source"] = attr.get("source", payload.get("source", "human"))
+            payload["ai_key_id"] = attr.get("ai_key_id")
+            payload["ai_proposal_id"] = attr.get("proposal_id")
+            payload["ai_reason"] = attr.get("ai_reason")
+        return payload
+
+    def _record_order_attr(
+        *,
+        order: Order,
+        client_order_id: Optional[str],
+        source: str,
+        ai_key_id: Optional[str],
+        ai_key_name: Optional[str],
+        proposal_id: Optional[str],
+        ai_reason: Optional[str],
+        estimated_usd: float,
+    ) -> None:
+        if ai_audit is None:
+            return
+        notional = estimated_usd
+        if notional <= 0:
+            q = actual_feed.get_latest_quote(order.symbol)
+            px = float(
+                order.price
+                or order.stop_price
+                or order.filled_avg_price
+                or (q.last if q and q.last > 0 else 0.0)
+            )
+            notional = round(order.quantity * px * _usd_per_unit(order.currency), 2)
+        ai_audit.record_order_attribution(
+            order_id=order.order_id,
+            client_order_id=client_order_id,
+            source=source,
+            ai_key_id=ai_key_id,
+            ai_key_name=ai_key_name,
+            proposal_id=proposal_id,
+            ai_reason=ai_reason,
+            symbol=order.symbol,
+            market=order.market,
+            side=order.side.value,
+            notional_usd=notional,
+        )
+
     @router.get("/health")
     async def health_check():
         # Async on purpose: the deploy health gate must be answered by the
@@ -407,12 +484,12 @@ def create_api_router(broker: BaseBroker, feed: Any, trigger_service: Any = None
                 payload["degraded"] = ["market_stream_quota_exceeded"]
         return payload
 
-    @router.get("/auth/verify", dependencies=[Depends(require_auth)])
-    def verify_token():
+    @router.get("/auth/verify")
+    def verify_token(principal: AuthPrincipal = Depends(require_auth)):
         """Token validity check used by the frontend login gate (401 if invalid)."""
-        return {"ok": True}
+        return {"ok": True, "role": principal.role, "key_id": principal.key_id}
 
-    @router.post("/auth/login", dependencies=[Depends(require_auth)])
+    @router.post("/auth/login", dependencies=[Depends(require_owner)])
     def auth_login(response: Response):
         """Exchange a valid credential for an HttpOnly session cookie.
 
@@ -447,7 +524,7 @@ def create_api_router(broker: BaseBroker, feed: Any, trigger_service: Any = None
         return {"ok": True}
 
     # Market catalog ------------------------------------------------------
-    @router.get("/markets", dependencies=[Depends(require_auth)])
+    @router.get("/markets", dependencies=[Depends(require_scope("market:read"))])
     def list_markets() -> Dict[str, Any]:
         """Every supported market with its rules and current session state."""
         return {
@@ -459,7 +536,7 @@ def create_api_router(broker: BaseBroker, feed: Any, trigger_service: Any = None
             ],
         }
 
-    @router.get("/market/symbol-lookup", dependencies=[Depends(require_auth)])
+    @router.get("/market/symbol-lookup", dependencies=[Depends(require_scope("market:read"))])
     def lookup_symbol(symbol: str, market: Optional[str] = None) -> Dict[str, Any]:
         """Probe ANY ticker shape, not just the curated catalog.
 
@@ -499,7 +576,7 @@ def create_api_router(broker: BaseBroker, feed: Any, trigger_service: Any = None
         }
 
     # Market Data Endpoints ----------------------------------------------
-    @router.get("/market/bars", dependencies=[Depends(require_auth)])
+    @router.get("/market/bars", dependencies=[Depends(require_scope("market:read"))])
     def get_bars(
         response: Response,
         symbol: str = "SPY",
@@ -604,7 +681,7 @@ def create_api_router(broker: BaseBroker, feed: Any, trigger_service: Any = None
         response.headers.update(headers)
         return records
 
-    @router.get("/market/tickers", dependencies=[Depends(require_auth)])
+    @router.get("/market/tickers", dependencies=[Depends(require_scope("market:read"))])
     def get_tickers(
         response: Response,
         market: str = "US",
@@ -748,7 +825,7 @@ def create_api_router(broker: BaseBroker, feed: Any, trigger_service: Any = None
             _tickers_cache[code] = (time.time(), tickers)
         return _tickers_response(response, code, tickers, if_none_match)
 
-    @router.get("/market/indices", dependencies=[Depends(require_auth)])
+    @router.get("/market/indices", dependencies=[Depends(require_scope("market:read"))])
     def get_indices(
         response: Response,
         if_none_match: Optional[str] = Header(None),
@@ -775,7 +852,7 @@ def create_api_router(broker: BaseBroker, feed: Any, trigger_service: Any = None
         response.headers.update(headers)
         return payload
 
-    @router.get("/market/crypto/leaders", dependencies=[Depends(require_auth)])
+    @router.get("/market/crypto/leaders", dependencies=[Depends(require_scope("market:read"))])
     def get_crypto_market_leaders(
         response: Response,
         if_none_match: Optional[str] = Header(None),
@@ -798,7 +875,7 @@ def create_api_router(broker: BaseBroker, feed: Any, trigger_service: Any = None
         response.headers.update(headers)
         return payload
 
-    @router.get("/market/depth", dependencies=[Depends(require_auth)])
+    @router.get("/market/depth", dependencies=[Depends(require_scope("market:read"))])
     def get_order_book_depth(symbol: str = "BTC-USD", market: Optional[str] = None) -> Dict[str, Any]:
         """L2 bid/ask depth ladder when the symbol's feed publishes a book."""
         sym = _normalize_symbol(symbol, market)
@@ -808,7 +885,7 @@ def create_api_router(broker: BaseBroker, feed: Any, trigger_service: Any = None
             return depth
         return {"symbol": sym, "bids": [], "asks": [], "ts": 0}
 
-    @router.get("/market/trades", dependencies=[Depends(require_auth)])
+    @router.get("/market/trades", dependencies=[Depends(require_scope("market:read"))])
     def get_market_trades(symbol: str = "BTC-USD", market: Optional[str] = None) -> List[Dict[str, Any]]:
         """Recent real prints from the symbol's execution tape."""
         sym = _normalize_symbol(symbol, market)
@@ -816,7 +893,7 @@ def create_api_router(broker: BaseBroker, feed: Any, trigger_service: Any = None
         trades = getter(sym) if callable(getter) else []
         return [t.model_dump(mode="json") for t in (trades or [])]
 
-    @router.get("/market/quote", dependencies=[Depends(require_auth)])
+    @router.get("/market/quote", dependencies=[Depends(require_scope("market:read"))])
     def get_quote(symbol: str = "SPY", market: Optional[str] = None) -> Dict[str, Any]:
         sym = _normalize_symbol(symbol, market)
         quote = actual_feed.get_latest_quote(sym)
@@ -824,7 +901,7 @@ def create_api_router(broker: BaseBroker, feed: Any, trigger_service: Any = None
             raise HTTPException(status_code=404, detail=f"Quote not available for {sym}")
         return quote.model_dump(mode="json")
 
-    @router.get("/market/clock", dependencies=[Depends(require_auth)])
+    @router.get("/market/clock", dependencies=[Depends(require_scope("market:read"))])
     def get_market_clock(
         market: Optional[str] = None, symbol: Optional[str] = None
     ) -> Dict[str, Any]:
@@ -838,7 +915,7 @@ def create_api_router(broker: BaseBroker, feed: Any, trigger_service: Any = None
             raise HTTPException(status_code=503, detail="Broker clock unavailable")
         return clock
 
-    @router.get("/market/model-context", dependencies=[Depends(require_auth)])
+    @router.get("/market/model-context", dependencies=[Depends(require_scope("market:read"))])
     def get_model_context(symbol: str = "SPY", market: Optional[str] = None) -> Dict[str, Any]:
         """Provides AI/Quant model ready market summary and technical indicators."""
         sym = _normalize_symbol(symbol, market)
@@ -848,7 +925,7 @@ def create_api_router(broker: BaseBroker, feed: Any, trigger_service: Any = None
         return ModelFeatureExporter.format_agent_market_context(sym, quote, bars, position)
 
     # Portfolio & Orders Endpoints ---------------------------------------
-    @router.get("/portfolio", dependencies=[Depends(require_auth)])
+    @router.get("/portfolio", dependencies=[Depends(require_scope("portfolio:read"))])
     def get_portfolio() -> Dict[str, Any]:
         try:
             p = broker.get_portfolio()
@@ -875,7 +952,7 @@ def create_api_router(broker: BaseBroker, feed: Any, trigger_service: Any = None
             },
         }
 
-    @router.post("/portfolio/reset", dependencies=[Depends(require_auth)])
+    @router.post("/portfolio/reset", dependencies=[Depends(require_owner)])
     def reset_portfolio(req: ResetRequest):
         try:
             broker.reset(req.initial_capital)
@@ -889,13 +966,18 @@ def create_api_router(broker: BaseBroker, feed: Any, trigger_service: Any = None
                 trigger_service.clear_all()
             except Exception:
                 pass
+        if ai_audit is not None:
+            try:
+                ai_audit.clear_attributions()
+            except Exception:
+                pass
         return {
             "status": "reset",
             "initial_capital": req.initial_capital,
             "base_currency": "USD",
         }
 
-    @router.get("/portfolio/history", dependencies=[Depends(require_auth)])
+    @router.get("/portfolio/history", dependencies=[Depends(require_scope("portfolio:read"))])
     def get_portfolio_history(period: str = "1M", timeframe: str = "1D") -> Dict[str, Any]:
         # None means "no history at the venue" (fresh account, or Alpaca down
         # and nothing cached): the client shows its empty state, never zeros.
@@ -904,7 +986,7 @@ def create_api_router(broker: BaseBroker, feed: Any, trigger_service: Any = None
             raise HTTPException(status_code=404, detail="equity history unavailable")
         return {"base_currency": "USD", **history}
 
-    @router.get("/orders", dependencies=[Depends(require_auth)])
+    @router.get("/orders", dependencies=[Depends(require_scope("portfolio:read"))])
     def list_orders() -> List[Dict[str, Any]]:
         orders = broker.get_orders()
         # Echo the idempotency key back per row (reverse of the POST map):
@@ -915,43 +997,44 @@ def create_api_router(broker: BaseBroker, feed: Any, trigger_service: Any = None
                 entry.get("order_id"): client_id
                 for client_id, entry in _client_orders.items()
             }
+        attrs = ai_audit.all_order_attributions() if ai_audit is not None else {}
         rows: List[Dict[str, Any]] = []
         for ord in orders:
             row = ord.model_dump(mode="json")
             client_id = by_order_id.get(row.get("order_id"))
             if client_id:
                 row["client_order_id"] = client_id
+            attr = attrs.get(row.get("order_id") or "")
+            if attr:
+                row["source"] = attr.get("source", "human")
+                row["ai_key_id"] = attr.get("ai_key_id")
+                row["ai_proposal_id"] = attr.get("proposal_id")
+                row["ai_reason"] = attr.get("ai_reason")
             rows.append(row)
         return rows
 
-    @router.post("/orders", dependencies=[Depends(require_auth)])
-    def submit_order(req: OrderRequest) -> Dict[str, Any]:
+    @router.post("/orders")
+    def submit_order(
+        req: OrderRequest,
+        request: Request,
+        x_dry_run: Optional[str] = Header(default=None),
+        principal: AuthPrincipal = Depends(require_scope("trade:propose")),
+    ) -> Any:
         sym = _normalize_symbol(req.symbol, req.market)
-        # Idempotency: a lost response (timeout, proxy drop) invites a retry
-        # that would otherwise place a second live order. The first accepted
-        # submission under a client_order_id is remembered and replayed; the
-        # map is bounded (LRU) and process-local — a restart clears it, and
-        # the client reconciles against /api/orders for anything older.
         if req.client_order_id:
-            # Fast path: the submission already completed under this key.
             with _client_order_lock:
                 replay = _client_orders.get(req.client_order_id)
             if replay is not None:
-                # Prefer the order's *current* state — the stored snapshot was
-                # taken at submission and the order may have filled since.
                 try:
                     fresh = broker.get_order(replay.get("order_id") or "")
                     if fresh is not None:
-                        payload = fresh.model_dump(mode="json")
+                        payload = _stamp_order_dict(fresh.model_dump(mode="json"))
                         payload["client_order_id"] = req.client_order_id
                         return payload
                 except Exception:
                     pass
                 return dict(replay, client_order_id=req.client_order_id)
 
-        # Slow path: a real submission. A concurrent duplicate with the same
-        # key blocks here until the leader finishes and then re-reads the map
-        # (which now holds the leader's answer) instead of double-submitting.
         flight_lock, is_leader = None, True
         if req.client_order_id:
             flight_lock, is_leader = _acquire_in_flight(req.client_order_id)
@@ -962,19 +1045,83 @@ def create_api_router(broker: BaseBroker, feed: Any, trigger_service: Any = None
                     try:
                         fresh = broker.get_order(replay.get("order_id") or "")
                         if fresh is not None:
-                            payload = fresh.model_dump(mode="json")
+                            payload = _stamp_order_dict(fresh.model_dump(mode="json"))
                             payload["client_order_id"] = req.client_order_id
                             return payload
                     except Exception:
                         pass
                     return dict(replay, client_order_id=req.client_order_id)
-                # Leader crashed before recording (e.g. process kill mid-call):
-                # fall through as the de-facto leader so the retry still lands.
         try:
-            # Sync latest quote before submitting
             quote = actual_feed.get_latest_quote(sym)
             if quote:
                 broker.on_quote(quote)
+
+            eval_res = None
+            dry_run = (x_dry_run or "").strip().lower() in ("1", "true", "yes")
+            if principal.role == "agent":
+                if ai_guard is None:
+                    raise HTTPException(status_code=503, detail="AI Control Plane unavailable")
+                try:
+                    portfolio_snap = broker.get_portfolio()
+                except Exception as exc:
+                    raise HTTPException(status_code=503, detail=f"Broker portfolio unavailable: {exc}")
+                eval_res = ai_guard.evaluate_order(
+                    principal=principal,
+                    raw_payload=req.model_dump(mode="json"),
+                    symbol=sym,
+                    market_opt=req.market,
+                    side=req.side,
+                    order_type=req.order_type,
+                    quantity=req.quantity,
+                    price=req.price,
+                    stop_price=req.stop_price,
+                    ai_reason=req.ai_reason,
+                    confidence=req.confidence,
+                    quote=quote,
+                    portfolio=portfolio_snap,
+                    fx_fn=_usd_per_unit,
+                    client_ip=_client_ip(request),
+                    dry_run_requested=dry_run,
+                    client_order_id=req.client_order_id,
+                )
+                if eval_res.outcome == "block":
+                    raise HTTPException(
+                        status_code=eval_res.status_code,
+                        detail=f"{eval_res.block_code}: {eval_res.detail}",
+                    )
+                if eval_res.outcome == "dry_run":
+                    return {
+                        "dry_run": True,
+                        "would_execute": True,
+                        "symbol": eval_res.symbol,
+                        "market": eval_res.market,
+                        "currency": eval_res.currency,
+                        "ref_price": eval_res.ref_price,
+                        "estimated_usd": eval_res.estimated_usd,
+                        "checks": eval_res.checks,
+                    }
+                if eval_res.outcome == "hitl" and eval_res.proposal is not None:
+                    return JSONResponse(
+                        status_code=202,
+                        content={
+                            "status": "pending_approval",
+                            "proposal": eval_res.proposal.model_dump(mode="json"),
+                        },
+                    )
+            elif dry_run:
+                ref_px = float(req.price or req.stop_price or (quote.last if quote else 0.0) or 0.0)
+                cur = market_of(sym).currency
+                est = round(req.quantity * ref_px * _usd_per_unit(cur), 2)
+                return {
+                    "dry_run": True,
+                    "would_execute": True,
+                    "symbol": sym,
+                    "market": market_of(sym).code,
+                    "currency": cur,
+                    "ref_price": ref_px,
+                    "estimated_usd": est,
+                    "checks": ["owner_dry_run:ok"],
+                }
 
             order = broker.submit_order(
                 symbol=sym,
@@ -988,53 +1135,181 @@ def create_api_router(broker: BaseBroker, feed: Any, trigger_service: Any = None
                 time_in_force=req.time_in_force,
             )
             payload = order.model_dump(mode="json")
+            is_ai = principal.role == "agent" and eval_res is not None
+            est_usd = eval_res.estimated_usd if (is_ai and eval_res) else 0.0
+            if is_ai:
+                payload["source"] = "ai"
+                payload["ai_key_id"] = principal.key_id
+                payload["ai_reason"] = req.ai_reason
+            _record_order_attr(
+                order=order,
+                client_order_id=req.client_order_id,
+                source="ai" if is_ai else "human",
+                ai_key_id=principal.key_id if is_ai else None,
+                ai_key_name=principal.key_name if is_ai else None,
+                proposal_id=None,
+                ai_reason=req.ai_reason if is_ai else None,
+                estimated_usd=est_usd,
+            )
+            if is_ai and ai_audit is not None and ai_guard is not None:
+                key_rec = eval_res.key_record if eval_res else None
+                ai_audit.increment_daily_usage(
+                    principal.key_id or "",
+                    orders_delta=1,
+                    volume_usd_delta=est_usd,
+                )
+                ai_audit.log_event(
+                    actor_role="agent",
+                    action="order.submit",
+                    outcome="allowed",
+                    ai_key_id=principal.key_id,
+                    key_prefix=key_rec.key_prefix if key_rec else None,
+                    symbol=sym,
+                    market=order.market,
+                    notional_usd=est_usd,
+                    reason_text=req.ai_reason,
+                    related_id=order.order_id,
+                    client_ip=_client_ip(request),
+                )
+                ai_guard.record_success_outcome()
             if req.client_order_id:
                 payload["client_order_id"] = req.client_order_id
                 with _client_order_lock:
-                    # Store a copy without the echoed field: the reverse map
-                    # in list_orders derives it from the key, and a shared
-                    # reference would double-count on mutation.
                     _client_orders[req.client_order_id] = dict(payload)
                     _client_orders[req.client_order_id].pop("client_order_id", None)
                     while len(_client_orders) > _CLIENT_ORDER_MAP_MAX:
                         _client_orders.pop(next(iter(_client_orders)))
             return payload
         except ValueError as e:
+            if principal.role == "agent" and ai_audit is not None and ai_guard is not None:
+                ai_audit.log_event(
+                    actor_role="agent",
+                    action="order.submit",
+                    outcome="blocked",
+                    ai_key_id=principal.key_id,
+                    symbol=sym,
+                    block_code="BROKER_REJECTED",
+                    reason_text=str(e),
+                    client_ip=_client_ip(request),
+                )
+                ai_guard.record_rejection_outcome(principal.key_id)
             raise HTTPException(status_code=400, detail=str(e))
         finally:
-            # Release on EVERY exit path: an unexpected exception escaping
-            # with the lock held left the per-key entry registered forever,
-            # and every retry with the same client_order_id blocked a threadpool
-            # worker for good (2026-11-23 review P3 hardening).
             if flight_lock is not None:
                 _release_in_flight(req.client_order_id, flight_lock)
 
-    @router.delete("/orders/{order_id}", dependencies=[Depends(require_auth)])
-    def cancel_order(order_id: str) -> Dict[str, Any]:
+    @router.delete("/orders/{order_id}")
+    def cancel_order(
+        order_id: str,
+        request: Request,
+        principal: AuthPrincipal = Depends(require_scope("trade:execute")),
+    ) -> Dict[str, Any]:
+        if principal.role == "agent":
+            if ai_guard is not None and ai_guard.get_config().kill_switch_active:
+                raise HTTPException(status_code=423, detail="AI_KILL_SWITCH_ACTIVE: kill switch active")
+            existing = broker.get_order(order_id)
+            attr = ai_audit.get_order_attribution(order_id) if ai_audit is not None else None
+            owner_key = (attr.get("ai_key_id") if attr else None) or (existing.ai_key_id if existing else None)
+            if existing is None:
+                raise HTTPException(status_code=404, detail="Order not found")
+            if owner_key != principal.key_id:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Agent keys may only cancel orders created by the same key",
+                )
         try:
             order = broker.cancel_order(order_id)
         except ValueError as e:
-            # The venue refused (or the cancel request could not be sent):
-            # the order may still be live, so this must reach the user as an
-            # error, never as a silent success.
             raise HTTPException(status_code=400, detail=str(e))
         if not order:
             raise HTTPException(status_code=404, detail="Order not found")
-        return order.model_dump(mode="json")
+        if principal.role == "agent" and ai_audit is not None:
+            ai_audit.log_event(
+                actor_role="agent",
+                action="order.cancel",
+                outcome="allowed",
+                ai_key_id=principal.key_id,
+                symbol=order.symbol,
+                market=order.market,
+                related_id=order.order_id,
+                client_ip=_client_ip(request),
+            )
+        return _stamp_order_dict(order.model_dump(mode="json"))
 
     # Server-Side Persistent Triggers Endpoints --------------------------
-    @router.get("/triggers", dependencies=[Depends(require_auth)])
+    @router.get("/triggers", dependencies=[Depends(require_scope("portfolio:read"))])
     def list_triggers() -> List[Dict[str, Any]]:
         if trigger_service is None:
             return []
         return [t.model_dump(mode="json") for t in trigger_service.list_triggers()]
 
-    @router.post("/triggers", dependencies=[Depends(require_auth)])
-    def create_trigger(req: TriggerCreateRequest) -> Dict[str, Any]:
+    @router.post("/triggers")
+    def create_trigger(
+        req: TriggerCreateRequest,
+        request: Request,
+        x_dry_run: Optional[str] = Header(default=None),
+        principal: AuthPrincipal = Depends(require_scope("trade:propose")),
+    ) -> Any:
         if trigger_service is None:
             raise HTTPException(status_code=503, detail="Trigger service unavailable")
         sym = _normalize_symbol(req.symbol, req.market)
+        dry_run = (x_dry_run or "").strip().lower() in ("1", "true", "yes")
+        eval_res = None
+        if principal.role == "agent":
+            if ai_guard is None:
+                raise HTTPException(status_code=503, detail="AI Control Plane unavailable")
+            try:
+                portfolio_snap = broker.get_portfolio()
+            except Exception as exc:
+                raise HTTPException(status_code=503, detail=f"Broker portfolio unavailable: {exc}")
+            quote = actual_feed.get_latest_quote(sym)
+            active_cnt = trigger_service.list_active_ai_triggers_count(principal.key_id or "")
+            eval_res = ai_guard.evaluate_trigger_create(
+                principal=principal,
+                raw_payload=req.model_dump(mode="json"),
+                symbol=sym,
+                market_opt=req.market,
+                side=req.side,
+                order_type=req.order_type,
+                threshold=req.threshold,
+                limit_price=req.limit_price,
+                quantity_mode=req.quantity_mode.lower(),
+                quantity_value=req.quantity_value,
+                ai_reason=req.ai_reason,
+                confidence=req.confidence,
+                quote=quote,
+                portfolio=portfolio_snap,
+                fx_fn=_usd_per_unit,
+                active_ai_triggers_count=active_cnt,
+                client_ip=_client_ip(request),
+                dry_run_requested=dry_run,
+            )
+            if eval_res.outcome == "block":
+                raise HTTPException(
+                    status_code=eval_res.status_code,
+                    detail=f"{eval_res.block_code}: {eval_res.detail}",
+                )
+            if eval_res.outcome == "dry_run":
+                return {
+                    "dry_run": True,
+                    "would_execute": True,
+                    "symbol": eval_res.symbol,
+                    "market": eval_res.market,
+                    "currency": eval_res.currency,
+                    "ref_price": eval_res.ref_price,
+                    "estimated_usd": eval_res.estimated_usd,
+                    "checks": eval_res.checks,
+                }
+            if eval_res.outcome == "hitl" and eval_res.proposal is not None:
+                return JSONResponse(
+                    status_code=202,
+                    content={
+                        "status": "pending_approval",
+                        "proposal": eval_res.proposal.model_dump(mode="json"),
+                    },
+                )
         try:
+            is_ai = principal.role == "agent"
             trg = trigger_service.create_trigger(
                 trigger_id=req.id,
                 symbol=sym,
@@ -1049,17 +1324,46 @@ def create_api_router(broker: BaseBroker, feed: Any, trigger_service: Any = None
                 quantity_value=req.quantity_value,
                 time_in_force=req.time_in_force or "GTC",
                 linked_trigger_id=req.linked_trigger_id,
+                source="ai" if is_ai else "human",
+                ai_key_id=principal.key_id if is_ai else None,
+                ai_reason=req.ai_reason if is_ai else None,
             )
             if market_of(sym).code != "US" and hasattr(actual_feed, "activate"):
                 actual_feed.activate(sym)
+            if is_ai and ai_audit is not None:
+                ai_audit.log_event(
+                    actor_role="agent",
+                    action="trigger.create",
+                    outcome="allowed",
+                    ai_key_id=principal.key_id,
+                    key_prefix=eval_res.key_record.key_prefix if (eval_res and eval_res.key_record) else None,
+                    symbol=sym,
+                    market=trg.market,
+                    notional_usd=eval_res.estimated_usd if eval_res else None,
+                    reason_text=req.ai_reason,
+                    related_id=trg.id,
+                    client_ip=_client_ip(request),
+                )
             return trg.model_dump(mode="json")
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
-    @router.patch("/triggers/{trigger_id}", dependencies=[Depends(require_auth)])
-    def update_trigger_status(trigger_id: str, req: TriggerStatusUpdateRequest) -> Dict[str, Any]:
+    @router.patch("/triggers/{trigger_id}")
+    def update_trigger_status(
+        trigger_id: str,
+        req: TriggerStatusUpdateRequest,
+        principal: AuthPrincipal = Depends(require_scope("trade:execute")),
+    ) -> Dict[str, Any]:
         if trigger_service is None:
             raise HTTPException(status_code=503, detail="Trigger service unavailable")
+        if principal.role == "agent":
+            if ai_guard is not None and ai_guard.get_config().kill_switch_active:
+                raise HTTPException(status_code=423, detail="AI_KILL_SWITCH_ACTIVE: kill switch active")
+            existing = next((t for t in trigger_service.list_triggers() if t.id == trigger_id), None)
+            if existing is None:
+                raise HTTPException(status_code=404, detail="Trigger not found")
+            if existing.ai_key_id != principal.key_id:
+                raise HTTPException(status_code=403, detail="Agent keys may only update their own triggers")
         try:
             trg = trigger_service.update_status(trigger_id, req.status.lower())
         except ValueError as exc:
@@ -1068,13 +1372,391 @@ def create_api_router(broker: BaseBroker, feed: Any, trigger_service: Any = None
             raise HTTPException(status_code=404, detail="Trigger not found")
         return trg.model_dump(mode="json")
 
-    @router.delete("/triggers/{trigger_id}", dependencies=[Depends(require_auth)])
-    def delete_trigger(trigger_id: str) -> Dict[str, Any]:
+    @router.delete("/triggers/{trigger_id}")
+    def delete_trigger(
+        trigger_id: str,
+        principal: AuthPrincipal = Depends(require_scope("trade:execute")),
+    ) -> Dict[str, Any]:
         if trigger_service is None:
             raise HTTPException(status_code=503, detail="Trigger service unavailable")
+        if principal.role == "agent":
+            if ai_guard is not None and ai_guard.get_config().kill_switch_active:
+                raise HTTPException(status_code=423, detail="AI_KILL_SWITCH_ACTIVE: kill switch active")
+            existing = next((t for t in trigger_service.list_triggers() if t.id == trigger_id), None)
+            if existing is None:
+                raise HTTPException(status_code=404, detail="Trigger not found")
+            if existing.ai_key_id != principal.key_id:
+                raise HTTPException(status_code=403, detail="Agent keys may only delete their own triggers")
         trg = trigger_service.delete_trigger(trigger_id)
         if trg is None:
             raise HTTPException(status_code=404, detail="Trigger not found")
         return trg.model_dump(mode="json")
+
+    # AI Control Plane Endpoints (Owner-only) -----------------------------
+    def _require_ai_plane() -> None:
+        if ai_key_store is None or ai_audit is None or ai_guard is None:
+            raise HTTPException(status_code=503, detail="AI Control Plane unavailable")
+
+    @router.get("/ai/status", dependencies=[Depends(require_owner)])
+    def ai_status() -> Dict[str, Any]:
+        _require_ai_plane()
+        cfg = ai_guard.get_config()
+        try:
+            p = broker.get_portfolio()
+            ai_guard.sync_daily_equity_baseline(p)
+            cfg = ai_guard.get_config()
+        except Exception:
+            pass
+        pending = ai_audit.list_proposals(status="PENDING", limit=200)
+        keys = ai_key_store.list_keys()
+        active_keys = sum(1 for k in keys if k.status == "active")
+        return {
+            "kill_switch_active": cfg.kill_switch_active,
+            "kill_switch_reason": cfg.kill_switch_reason,
+            "kill_switch_updated_at": cfg.kill_switch_updated_at.isoformat() if cfg.kill_switch_updated_at else None,
+            "circuit_state": cfg.circuit_state,
+            "circuit_reason": cfg.circuit_reason,
+            "circuit_opened_at": cfg.circuit_opened_at.isoformat() if cfg.circuit_opened_at else None,
+            "consecutive_rejections": cfg.consecutive_rejections,
+            "day_start_equity": cfg.day_start_equity,
+            "pending_proposals": len(pending),
+            "daily_ai_volume_usd": ai_audit.get_total_daily_volume_usd(),
+            "keys_total": len(keys),
+            "keys_active": active_keys,
+            "policy": cfg.model_dump(mode="json"),
+        }
+
+    @router.get("/ai/keys", dependencies=[Depends(require_owner)])
+    def list_ai_keys() -> List[Dict[str, Any]]:
+        _require_ai_plane()
+        out: List[Dict[str, Any]] = []
+        for rec in ai_key_store.list_keys():
+            cnt, vol, _ = ai_audit.get_daily_usage(rec.key_id)
+            out.append(rec.to_summary(daily_orders=cnt, daily_volume_usd=vol).model_dump(mode="json"))
+        return out
+
+    @router.post("/ai/keys", status_code=201, dependencies=[Depends(require_owner)])
+    def create_ai_key(req: AiKeyCreateRequest, request: Request) -> Dict[str, Any]:
+        _require_ai_plane()
+        rec, raw_key = ai_key_store.create_key(req)
+        ai_audit.log_event(
+            actor_role="owner",
+            action="ai_key.create",
+            outcome="allowed",
+            ai_key_id=rec.key_id,
+            key_prefix=rec.key_prefix,
+            reason_text=f"Created key '{rec.name}' scopes={rec.scopes} mode={rec.policy.execution_mode}",
+            related_id=rec.key_id,
+            client_ip=_client_ip(request),
+        )
+        return {
+            "key": rec.to_summary().model_dump(mode="json"),
+            "raw_key": raw_key,
+        }
+
+    @router.patch("/ai/keys/{key_id}", dependencies=[Depends(require_owner)])
+    def patch_ai_key(key_id: str, req: AiKeyPatchRequest, request: Request) -> Dict[str, Any]:
+        _require_ai_plane()
+        try:
+            rec = ai_key_store.patch_key(key_id, req)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if rec is None:
+            raise HTTPException(status_code=404, detail="Agent key not found")
+        if rec.status != "active" and callable(on_key_revoked):
+            on_key_revoked(rec.key_id)
+        cnt, vol, _ = ai_audit.get_daily_usage(rec.key_id)
+        ai_audit.log_event(
+            actor_role="owner",
+            action="ai_key.patch",
+            outcome="allowed",
+            ai_key_id=rec.key_id,
+            key_prefix=rec.key_prefix,
+            reason_text=f"Updated status={rec.status} mode={rec.policy.execution_mode}",
+            related_id=rec.key_id,
+            client_ip=_client_ip(request),
+        )
+        return rec.to_summary(daily_orders=cnt, daily_volume_usd=vol).model_dump(mode="json")
+
+    @router.delete("/ai/keys/{key_id}", dependencies=[Depends(require_owner)])
+    def revoke_ai_key(key_id: str, request: Request) -> Dict[str, Any]:
+        _require_ai_plane()
+        rec = ai_key_store.revoke_key(key_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail="Agent key not found")
+        if callable(on_key_revoked):
+            on_key_revoked(rec.key_id)
+        ai_audit.log_event(
+            actor_role="owner",
+            action="ai_key.revoke",
+            outcome="allowed",
+            ai_key_id=rec.key_id,
+            key_prefix=rec.key_prefix,
+            reason_text=f"Revoked key '{rec.name}'",
+            related_id=rec.key_id,
+            client_ip=_client_ip(request),
+        )
+        return {"status": "revoked", "key_id": rec.key_id}
+
+    @router.get("/ai/policy", dependencies=[Depends(require_owner)])
+    def get_ai_policy() -> Dict[str, Any]:
+        _require_ai_plane()
+        return ai_guard.get_config().model_dump(mode="json")
+
+    @router.patch("/ai/policy", dependencies=[Depends(require_owner)])
+    def patch_ai_policy(req: AiGlobalPolicyPatchRequest, request: Request) -> Dict[str, Any]:
+        _require_ai_plane()
+        cfg = ai_guard.patch_config(req)
+        ai_audit.log_event(
+            actor_role="owner",
+            action="ai_policy.patch",
+            outcome="allowed",
+            reason_text="Updated global AI control policy",
+            client_ip=_client_ip(request),
+        )
+        return cfg.model_dump(mode="json")
+
+    @router.post("/ai/kill-switch", dependencies=[Depends(require_owner)])
+    def toggle_ai_kill_switch(req: KillSwitchRequest, request: Request) -> Dict[str, Any]:
+        _require_ai_plane()
+        return ai_guard.set_kill_switch(
+            req,
+            broker=broker,
+            trigger_service=trigger_service,
+            client_ip=_client_ip(request),
+        )
+
+    @router.post("/ai/circuit-breaker/reset", dependencies=[Depends(require_owner)])
+    def reset_ai_circuit(req: CircuitResetRequest) -> Dict[str, Any]:
+        _require_ai_plane()
+        return ai_guard.reset_circuit(req).model_dump(mode="json")
+
+    @router.get("/ai/proposals", dependencies=[Depends(require_owner)])
+    def list_ai_proposals(status: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
+        _require_ai_plane()
+        return [p.model_dump(mode="json") for p in ai_audit.list_proposals(status=status, limit=limit)]
+
+    @router.post("/ai/proposals/{proposal_id}/approve", dependencies=[Depends(require_owner)])
+    def approve_ai_proposal(
+        proposal_id: str,
+        req: ProposalApproveRequest = ProposalApproveRequest(),
+        request: Request = None,  # type: ignore[assignment]
+    ) -> Dict[str, Any]:
+        _require_ai_plane()
+        prop = ai_audit.get_proposal(proposal_id)
+        if prop is None:
+            raise HTTPException(status_code=404, detail="Proposal not found")
+        quote = actual_feed.get_latest_quote(prop.symbol)
+        ok, status_code, err_detail, drift_pct = ai_guard.validate_proposal_for_approval(
+            prop, quote, force_ignore_drift=req.force_ignore_drift
+        )
+        if not ok:
+            raise HTTPException(status_code=status_code, detail=err_detail)
+
+        client_ip = _client_ip(request) if request is not None else None
+        if prop.action_type == "order":
+            ord_req = OrderRequest(**prop.payload)
+            if quote:
+                broker.on_quote(quote)
+            try:
+                order = broker.submit_order(
+                    symbol=prop.symbol,
+                    side=ord_req.side,
+                    order_type=ord_req.order_type,
+                    quantity=ord_req.quantity,
+                    price=ord_req.price,
+                    stop_price=ord_req.stop_price,
+                    trail_value=ord_req.trail_value,
+                    trail_type=ord_req.trail_type,
+                    time_in_force=ord_req.time_in_force,
+                )
+            except ValueError as exc:
+                ai_audit.log_event(
+                    actor_role="owner",
+                    action="proposal.approve",
+                    outcome="error",
+                    ai_key_id=prop.ai_key_id,
+                    symbol=prop.symbol,
+                    market=prop.market,
+                    reason_text=f"Approval execution failed: {exc}",
+                    related_id=prop.proposal_id,
+                    client_ip=client_ip,
+                )
+                raise HTTPException(status_code=400, detail=str(exc))
+
+            resolved = ai_audit.resolve_proposal(
+                prop.proposal_id,
+                status="EXECUTED",
+                resolved_by="owner",
+                resolution_note=req.note or (f"Approved (drift={drift_pct:.2f}%)" if drift_pct else "Approved"),
+                result_order_id=order.order_id,
+            )
+            prop_cid = ord_req.client_order_id or f"ai-prop-{prop.proposal_id}"
+            _record_order_attr(
+                order=order,
+                client_order_id=prop_cid,
+                source="ai",
+                ai_key_id=prop.ai_key_id,
+                ai_key_name=prop.key_name,
+                proposal_id=prop.proposal_id,
+                ai_reason=prop.ai_reason,
+                estimated_usd=prop.estimated_usd,
+            )
+            ai_audit.increment_daily_usage(
+                prop.ai_key_id, orders_delta=1, volume_usd_delta=prop.estimated_usd
+            )
+            ai_audit.log_event(
+                actor_role="owner",
+                action="proposal.approve",
+                outcome="allowed",
+                ai_key_id=prop.ai_key_id,
+                symbol=prop.symbol,
+                market=prop.market,
+                notional_usd=prop.estimated_usd,
+                reason_text=prop.ai_reason,
+                related_id=order.order_id,
+                client_ip=client_ip,
+            )
+            ai_guard.record_success_outcome()
+            ai_guard._emit(
+                "AI_PROPOSAL_RESOLVED",
+                {
+                    "proposal_id": prop.proposal_id,
+                    "status": "EXECUTED",
+                    "resolved_by": "owner",
+                    "result_order_id": order.order_id,
+                },
+            )
+            ord_payload = order.model_dump(mode="json")
+            ord_payload["client_order_id"] = prop_cid
+            ord_payload["source"] = "ai"
+            ord_payload["ai_key_id"] = prop.ai_key_id
+            ord_payload["ai_proposal_id"] = prop.proposal_id
+            ord_payload["ai_reason"] = prop.ai_reason
+            return {
+                "status": "EXECUTED",
+                "proposal": resolved.model_dump(mode="json") if resolved else prop.model_dump(mode="json"),
+                "order": ord_payload,
+            }
+
+        # Trigger proposal
+        if trigger_service is None:
+            raise HTTPException(status_code=503, detail="Trigger service unavailable")
+        trg_req = TriggerCreateRequest(**prop.payload)
+        try:
+            trg = trigger_service.create_trigger(
+                trigger_id=prop.proposal_id,
+                symbol=prop.symbol,
+                trigger_type=trg_req.trigger_type,
+                price_source=trg_req.price_source.lower() if trg_req.price_source else "last",
+                operator=trg_req.operator.lower(),
+                threshold=trg_req.threshold,
+                side=trg_req.side,
+                order_type=trg_req.order_type,
+                limit_price=trg_req.limit_price,
+                quantity_mode=trg_req.quantity_mode.lower(),
+                quantity_value=trg_req.quantity_value,
+                time_in_force=trg_req.time_in_force or "GTC",
+                linked_trigger_id=trg_req.linked_trigger_id,
+                source="ai",
+                ai_key_id=prop.ai_key_id,
+                ai_proposal_id=prop.proposal_id,
+                ai_reason=prop.ai_reason,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if market_of(prop.symbol).code != "US" and hasattr(actual_feed, "activate"):
+            actual_feed.activate(prop.symbol)
+        resolved = ai_audit.resolve_proposal(
+            prop.proposal_id,
+            status="EXECUTED",
+            resolved_by="owner",
+            resolution_note=req.note or "Approved trigger proposal",
+            result_order_id=trg.id,
+        )
+        ai_audit.log_event(
+            actor_role="owner",
+            action="proposal.approve",
+            outcome="allowed",
+            ai_key_id=prop.ai_key_id,
+            symbol=prop.symbol,
+            market=prop.market,
+            notional_usd=prop.estimated_usd,
+            reason_text=prop.ai_reason,
+            related_id=trg.id,
+            client_ip=client_ip,
+        )
+        ai_guard._emit(
+            "AI_PROPOSAL_RESOLVED",
+            {
+                "proposal_id": prop.proposal_id,
+                "status": "EXECUTED",
+                "resolved_by": "owner",
+                "result_order_id": trg.id,
+            },
+        )
+        return {
+            "status": "EXECUTED",
+            "proposal": resolved.model_dump(mode="json") if resolved else prop.model_dump(mode="json"),
+            "trigger": trg.model_dump(mode="json"),
+        }
+
+    @router.post("/ai/proposals/{proposal_id}/reject", dependencies=[Depends(require_owner)])
+    def reject_ai_proposal(
+        proposal_id: str,
+        req: ProposalRejectRequest = ProposalRejectRequest(),
+        request: Request = None,  # type: ignore[assignment]
+    ) -> Dict[str, Any]:
+        _require_ai_plane()
+        prop = ai_audit.get_proposal(proposal_id)
+        if prop is None:
+            raise HTTPException(status_code=404, detail="Proposal not found")
+        if prop.status != "PENDING":
+            raise HTTPException(status_code=409, detail=f"Proposal already {prop.status}")
+        resolved = ai_audit.resolve_proposal(
+            proposal_id,
+            status="REJECTED",
+            resolved_by="owner",
+            resolution_note=req.reason or "Rejected by owner",
+        )
+        ai_audit.log_event(
+            actor_role="owner",
+            action="proposal.reject",
+            outcome="allowed",
+            ai_key_id=prop.ai_key_id,
+            symbol=prop.symbol,
+            market=prop.market,
+            reason_text=req.reason or "Rejected by owner",
+            related_id=proposal_id,
+            client_ip=_client_ip(request) if request is not None else None,
+        )
+        ai_guard._emit(
+            "AI_PROPOSAL_RESOLVED",
+            {
+                "proposal_id": proposal_id,
+                "status": "REJECTED",
+                "resolved_by": "owner",
+                "note": req.reason or "Rejected by owner",
+            },
+        )
+        return resolved.model_dump(mode="json") if resolved else prop.model_dump(mode="json")
+
+    @router.get("/ai/audit", dependencies=[Depends(require_owner)])
+    def get_ai_audit(
+        key_id: Optional[str] = None,
+        outcome: Optional[str] = None,
+        symbol: Optional[str] = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> Dict[str, Any]:
+        _require_ai_plane()
+        events = ai_audit.query_audit(
+            key_id=key_id, outcome=outcome, symbol=symbol, limit=limit, offset=offset
+        )
+        stats = ai_audit.attribution_summary()
+        return {
+            "items": [e.model_dump(mode="json") for e in events],
+            "stats": stats.model_dump(mode="json"),
+        }
 
     return router

@@ -1,6 +1,7 @@
 import { Outlet, useLocation } from 'react-router-dom';
 import { BottomNav } from '../BottomNav';
 import { ToastContainer } from '../Toast';
+import { AiGlobalAlertBar } from '../AiControl';
 import styles from './MobileLayout.module.css';
 
 export function MobileLayout() {
@@ -9,6 +10,7 @@ export function MobileLayout() {
 
   return (
     <div className={styles.container}>
+      {!isAuthPage && <AiGlobalAlertBar />}
       <main className={styles.main}>
         <Outlet />
       </main>

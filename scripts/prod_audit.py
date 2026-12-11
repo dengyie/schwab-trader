@@ -58,6 +58,28 @@ check("portfolio authed=200", st==200, "got %s" % st)
 n_pos = len(p.get("positions", {}) or {})
 check("positions survive deploys", isinstance(p.get("positions"), dict), "%d positions" % n_pos)
 
+# ---- 2b. AI Control Plane gates & redaction ----
+st,_,_ = get(BASE + "/ai/status")
+check("ai/status anon=401", st==401, "got %s" % st)
+st,_,ai_sbody = get(BASE + "/ai/status", token=TOK)
+ai_st = json.loads(ai_sbody) if st==200 else {}
+check("ai/status authed=200", st==200 and "kill_switch_active" in ai_st and "circuit_state" in ai_st, "got %s" % st)
+st,_,_ = get(BASE + "/ai/keys")
+check("ai/keys anon=401", st==401, "got %s" % st)
+st,_,ai_kbody = get(BASE + "/ai/keys", token=TOK)
+ai_keys = json.loads(ai_kbody) if st==200 else None
+keys_safe = isinstance(ai_keys, list) and all(("key_hash" not in k and "raw_key" not in k) for k in ai_keys)
+check("ai/keys authed=200 redacted list", st==200 and keys_safe, "got %s" % st)
+st,_,_ = get(BASE + "/ai/proposals")
+check("ai/proposals anon=401", st==401, "got %s" % st)
+st,_,ai_pbody = get(BASE + "/ai/proposals", token=TOK)
+check("ai/proposals authed=200 list", st==200 and isinstance(json.loads(ai_pbody), list), "got %s" % st)
+st,_,_ = get(BASE + "/ai/audit")
+check("ai/audit anon=401", st==401, "got %s" % st)
+st,_,ai_abody = get(BASE + "/ai/audit", token=TOK)
+ai_ad = json.loads(ai_abody) if st==200 else {}
+check("ai/audit authed=200 summary", st==200 and isinstance(ai_ad.get("items"), list) and "stats" in ai_ad, "got %s" % st)
+
 # ---- 3. true monthly ----
 def bars(sym, tf):
     st,_,b = get("%s/market/bars?symbol=%s&timeframe=%s" % (BASE, sym, tf), token=TOK)

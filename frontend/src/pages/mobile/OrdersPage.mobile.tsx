@@ -69,6 +69,22 @@ function OrderCard({ order, onCancel, onSelect }: {
           <span className={`${styles.sideBadge} ${isBuy ? styles.buy : styles.sell}`}>
             {isBuy ? 'BUY' : 'SELL'}
           </span>
+          {order.source === 'ai' && (
+            <span
+              title={order.aiReason || 'AI Order'}
+              style={{
+                marginLeft: 4,
+                padding: '2px 5px',
+                borderRadius: 4,
+                fontSize: 10,
+                fontWeight: 700,
+                background: 'rgba(139, 92, 246, 0.16)',
+                color: '#8b5cf6',
+              }}
+            >
+              AI
+            </span>
+          )}
         </div>
         <span className={`${styles.statusBadge} ${status.className}`}>
           {status.text}
@@ -142,6 +158,22 @@ function TradeCard({ fill, order }: {
           <span className={`${styles.sideBadge} ${isBuy ? styles.buy : styles.sell}`}>
             {isBuy ? 'BUY' : 'SELL'}
           </span>
+          {order.source === 'ai' && (
+            <span
+              title={order.aiReason || 'AI Order'}
+              style={{
+                marginLeft: 4,
+                padding: '2px 5px',
+                borderRadius: 4,
+                fontSize: 10,
+                fontWeight: 700,
+                background: 'rgba(139, 92, 246, 0.16)',
+                color: '#8b5cf6',
+              }}
+            >
+              AI
+            </span>
+          )}
         </div>
         <span className={styles.timeText}>{formatTime(fill.time)}</span>
       </div>

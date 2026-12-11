@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../../store/authStore';
+import { useAiControlStore } from '../../store/aiControlStore';
 import { useI18n } from '../../i18n';
 import { Icon } from '../../components/Icon';
 import { MobileHeader } from '../../components/Layout';
@@ -10,6 +11,9 @@ import { applyThemePreference } from '../../utils/theme';
 import styles from './AccountPage.mobile.module.css';
 
 export function MobileAccountPage() {
+  const aiStatus = useAiControlStore((s) => s.status);
+  const aiPendingCount = aiStatus?.pending_proposals ?? 0;
+  const aiKill = Boolean(aiStatus?.kill_switch_active);
   const { t, locale, setLocale } = useI18n();
   const navigate = useNavigate();
   const { user, preferences, logout, updatePreferences } = useAuthStore();
@@ -109,6 +113,30 @@ export function MobileAccountPage() {
                       ? (t.settings?.display?.dark || 'Dark')
                       : (t.settings?.display?.light || 'Light')}
                 </span>
+                <Icon name="chevron-right" size="xs" />
+              </div>
+            </button>
+            <button className={styles.listItem} onClick={() => { trigger('light'); navigate('/ai'); }}>
+              <div className={styles.itemLeft}>
+                <Icon name="shield" size="sm" className={styles.itemIcon} />
+                <span>{t.nav?.aiControl || 'AI Control Center'}</span>
+              </div>
+              <div className={styles.itemRight}>
+                {(aiKill || aiPendingCount > 0) && (
+                  <span
+                    style={{
+                      padding: '2px 7px',
+                      borderRadius: 9999,
+                      background: aiKill ? '#dc2626' : '#f59e0b',
+                      color: '#fff',
+                      fontSize: 11,
+                      fontWeight: 700,
+                      marginRight: 6,
+                    }}
+                  >
+                    {aiKill ? 'STOP' : aiPendingCount}
+                  </span>
+                )}
                 <Icon name="chevron-right" size="xs" />
               </div>
             </button>

@@ -23,6 +23,7 @@ class WebSocketManager:
         # Accepted is not the same as trusted: the endpoint accepts the socket
         # before it has the token, and only this set may ever receive a message.
         self._authenticated: Set[WebSocket] = set()
+        self._socket_meta: Dict[WebSocket, Dict[str, Any]] = {}
         self.last_broadcast_ts: Dict[str, float] = {}
         self.throttle_sec = throttle_ms / 1000.0
         # Live symbol -> number of sockets watching it. The feed-level
@@ -63,9 +64,21 @@ class WebSocketManager:
         # No subscriptions and no trusted status until the caller authenticates.
         self.active_connections[websocket] = set()
 
-    def mark_authenticated(self, websocket: WebSocket) -> None:
+    def mark_authenticated(
+        self,
+        websocket: WebSocket,
+        *,
+        role: str = "owner",
+        key_id: Optional[str] = None,
+        can_portfolio: bool = True,
+    ) -> None:
         if websocket in self.active_connections:
             self._authenticated.add(websocket)
+            self._socket_meta[websocket] = {
+                "role": role,
+                "key_id": key_id,
+                "can_portfolio": bool(can_portfolio),
+            }
             self._sync_has_subscribers()
 
     def is_authenticated(self, websocket: WebSocket) -> bool:
@@ -100,6 +113,7 @@ class WebSocketManager:
         """
         symbols = self.active_connections.pop(websocket, set())
         self._authenticated.discard(websocket)
+        self._socket_meta.pop(websocket, None)
         released: Set[str] = set()
         for sym in symbols:
             refs = self._symbol_refs.get(sym, 0)
@@ -185,6 +199,35 @@ class WebSocketManager:
         if payload is None:
             return
         await self._send_many(payload, self._targets())
+
+    async def broadcast_private(
+        self, message: Dict[str, Any], *, owner_only: bool = False
+    ) -> None:
+        """Broadcast account/AI-control messages honoring principal scope."""
+        payload = self._encode(message)
+        if payload is None:
+            return
+        targets: List[WebSocket] = []
+        for ws in self._targets():
+            meta = self._socket_meta.get(ws) or {}
+            role = meta.get("role", "owner")
+            if owner_only and role != "owner":
+                continue
+            if not owner_only and not meta.get("can_portfolio", True):
+                continue
+            targets.append(ws)
+        await self._send_many(payload, targets)
+
+    async def disconnect_key(self, key_id: str) -> int:
+        """Close all live WebSocket connections bound to a revoked/paused AI key."""
+        to_close = [
+            ws
+            for ws, meta in list(self._socket_meta.items())
+            if meta.get("key_id") == key_id
+        ]
+        for ws in to_close:
+            await self.close(ws, code=4403, reason="Agent key revoked or paused")
+        return len(to_close)
 
     def _symbol_of(self, message: Any) -> str:
         """Symbol of a Pydantic model or a legacy plain dict, uppercased."""

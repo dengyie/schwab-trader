@@ -60,6 +60,10 @@ export interface BackendOrderRow {
   updated_at?: string;
   /** Venue execution time; falls back below for brokers that omit it. */
   filled_at?: string;
+  source?: 'human' | 'ai' | string;
+  ai_key_id?: string | null;
+  ai_proposal_id?: string | null;
+  ai_reason?: string | null;
 }
 
 /** How long an order may sit without a backend id while its POST is in flight. */
@@ -249,6 +253,10 @@ export function paperOrderFromBackendRow(row: BackendOrderRow): PaperOrder | nul
     trailingType: (row.trail_type === 'percent' || row.trail_type === 'absolute')
       ? row.trail_type
       : undefined,
+    source: row.source === 'ai' ? 'ai' : row.source === 'human' ? 'human' : undefined,
+    aiKeyId: row.ai_key_id ?? undefined,
+    aiProposalId: row.ai_proposal_id ?? undefined,
+    aiReason: row.ai_reason ?? undefined,
   };
 }
 

@@ -62,6 +62,7 @@ schwab-trader/
 │   ├── sysctl-99-schwab-lowmem.conf      # vm.swappiness=20 低内存宿主机守护
 │   └── apply-resource-guard.sh           # cgroup MemoryLow / OOMScoreAdjust / user.slice IOWeight 脚本
 ├── docs/
+│   ├── AI-CONTROL-PLANE.md               # AI 管控平面、Scoped API Key、HITL 与 MCP 开发文档（Phase 1-3 已落地）
 │   ├── DEVELOPMENT.md                    # 本文档
 │   └── plan-kline-uncapped-scroll.md     # K线游标深史与 CF 缓存架构设计
 ├── scripts/prod_audit.py                 # 生产契约巡检脚本（health/auth/bars/CF/WS）
@@ -299,9 +300,14 @@ ssh aws-oregon "sudo -n /opt/schwab-trader/backend/.venv/bin/python -" < scripts
    - `scripts/prod_audit.py` 更新 `aws-oregon` 指向并纳入 `CRYPTO` 市场、`feeds.crypto`、`/api/market/{indices,crypto/leaders,depth,trades,bars?symbol=BTC-USD}` 与 `/api/triggers` 鉴权/合约巡检。
 6. **[P2 已落地] Coinbase 原生 `/products/{pair}/candles` K 线主源**
    - `CryptoFeedService` 新增 `_fetch_coinbase_candles`（原生 `1m`/`5m`/`15m`/`1h`/`1d` + `1h -> 4h` 聚合 + 多页游标回溯 + 404/429 冷却退避），覆盖冷窗与历史分页；不支持币种及 `1wk`/`1mo` 平滑回退 Yahoo Finance。
+7. **[已落地] AI 管控平面 Phase 1–3（Scoped Agent Key · 7 层风控 · Kill Switch · HITL · 审计归因 · MCP · 双端 `/ai` 界面）**
+   - 后端：`backend/app/models/ai.py`、`core/ai_auth.py`（`stk_agent_<8hex>.<secret>` + HMAC-SHA256 哈希）、`core/auth.py`（`AuthPrincipal` / `require_owner` / `require_scope`）、`engine/ai_audit.py`（SQLite WAL 审计事件/提案/归因）、`engine/ai_guard.py`（Kill Switch + 3-state Circuit Breaker + 7 层 FX 换算 USD 护栏 + 漂移检测）、`trigger_service.py`（触发前二次风控）、`mcp_server.py`（MCP 2024-11-05 stdio Server，9 个受控工具）及 `/ws` Agent Scope 隔离；
+   - 前端：`frontend/src/pages/{,mobile/}AiControlPage(.mobile).tsx`、`components/AiControl/*`（含全局 `AiGlobalAlertBar`）、`store/aiControlStore.ts`（仅 RAM 保存一次明文密钥）、`marketStore.ts` WS 实时推送联动与 `OrdersPage` AI 委托标签；
+   - 测试与巡检：新增 `test_ai_auth.py`、`test_ai_guard.py`、`test_mcp_server.py` 与 `aiControlStore.test.ts`，`scripts/prod_audit.py` 扩展 `/api/ai/*` 门禁与脱敏巡检。
 
 ### 远期扩展规划（非阻塞）
 
-1. **多市场年度官方休市日历**：`backend/app/core/markets.py` 当前按当地工作日结合上游行情/喂价新鲜度运作，特意跳过易漂移的硬编码节假日表；后续如有稳定官方节假日源可再接入。
-2. **CI 端到端 Playwright 冒烟**：可在 `--sim` 模式下扩展桌面+移动双视口浏览器冒烟门禁（`marketStore.test.ts` 无 `Worker` 时降级直连已在单测覆盖）。
-3. **Schwab OAuth 2.0 & `SchwabLiveBroker`**：`SchwabDataAdapter` 已有解析层，接入实盘前按 `BaseBroker` 契约补全 OAuth refresh 与 live 执行实现。
+1. **AI 管控平面 Phase 4（南向 LLM 研判副驾）**：详参 [`docs/AI-CONTROL-PLANE.md`](./AI-CONTROL-PLANE.md) §8 —— 按需通过 `AI_GATEWAY_BASE_URL` / `AI_GATEWAY_API_KEY` 接入上游 OpenAI 兼容网关。
+2. **多市场年度官方休市日历**：`backend/app/core/markets.py` 当前按当地工作日结合上游行情/喂价新鲜度运作，特意跳过易漂移的硬编码节假日表；后续如有稳定官方节假日源可再接入。
+3. **CI 端到端 Playwright 冒烟**：可在 `--sim` 模式下扩展桌面+移动双视口浏览器冒烟门禁（`marketStore.test.ts` 无 `Worker` 时降级直连已在单测覆盖）。
+4. **Schwab OAuth 2.0 & `SchwabLiveBroker`**：`SchwabDataAdapter` 已有解析层，接入实盘前按 `BaseBroker` 契约补全 OAuth refresh 与 live 执行实现。

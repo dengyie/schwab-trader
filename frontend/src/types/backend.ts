@@ -76,6 +76,10 @@ export interface BackendOrder {
   created_at: string;
   market?: string;
   currency?: string;
+  source?: 'human' | 'ai';
+  ai_key_id?: string | null;
+  ai_proposal_id?: string | null;
+  ai_reason?: string | null;
 }
 
 export interface MarketTrade {

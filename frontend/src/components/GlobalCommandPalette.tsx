@@ -43,6 +43,7 @@ export function GlobalCommandPalette({ isOpen, onOpenChange }: GlobalCommandPale
       { id: 'nav:/markets', label: t.nav.markets || 'Markets', hint: isZh ? 'US / HK / JP / CN / Crypto 全市场行情表' : 'Cross-market & Crypto screener', icon: 'layers', group: navGroup, shortcut: 'G M' },
       { id: 'nav:/wallet', label: t.nav.wallet || 'Wallet', hint: isZh ? '多币种资产与资金流水' : 'Balances & ledger summary', icon: 'sparkles', group: navGroup },
       { id: 'nav:/orders', label: t.nav.orders || 'Orders', hint: isZh ? '挂单、成交历史与触发器' : 'Working orders, fills & triggers', icon: 'clock', group: navGroup },
+      { id: 'nav:/ai', label: t.nav.aiControl || 'AI Control', hint: isZh ? 'Agent API Key、HITL 审批与紧急制动' : 'Scoped Agent Keys, HITL queue & Kill Switch', icon: 'cpu', group: navGroup, shortcut: 'G A' },
       { id: 'nav:/settings', label: t.settings.title || 'Settings', hint: isZh ? '界面偏好与系统诊断' : 'Preferences & diagnostics', icon: 'sliders', group: navGroup },
     ];
 

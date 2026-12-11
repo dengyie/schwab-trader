@@ -12,8 +12,10 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
+import re
 from app.core.config import settings
 from app.core.auth import token_matches
+from app.core.ai_auth import AiKeyStore, is_agent_key_token
 from app.core.markets import MARKETS, resolve_symbol
 from app.models.trading import (
     Quote, Bar, Trade, Order
@@ -32,6 +34,8 @@ from app.engine.crypto_feed import CryptoFeedService
 from app.engine.multi_market_feed import MultiMarketFeed
 from app.engine.market_router import MarketRouterBroker
 from app.engine.trigger_service import TriggerService
+from app.engine.ai_audit import AiAuditStore
+from app.engine.ai_guard import AiRiskGuard
 from app.api.websocket_manager import WebSocketManager
 from app.api.routes import create_api_router
 
@@ -58,6 +62,35 @@ class _RedactWsQueryFilter(logging.Filter):
         if clean != path:
             record.args = (args[0], clean) + args[2:]
         return True
+
+
+_AGENT_KEY_SECRET_RE = re.compile(r"stk_agent_[0-9a-fA-F]+\.[A-Za-z0-9_-]+")
+
+
+class _RedactAgentKeyFilter(logging.Filter):
+    """Mask raw scoped Agent API keys before any log record emits."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.msg, str) and "stk_agent_" in record.msg:
+            record.msg = _AGENT_KEY_SECRET_RE.sub("stk_agent_[REDACTED]", record.msg)
+        if record.args and isinstance(record.args, tuple):
+            cleaned = []
+            changed = False
+            for a in record.args:
+                if isinstance(a, str) and "stk_agent_" in a:
+                    cleaned.append(_AGENT_KEY_SECRET_RE.sub("stk_agent_[REDACTED]", a))
+                    changed = True
+                else:
+                    cleaned.append(a)
+            if changed:
+                record.args = tuple(cleaned)
+        return True
+
+
+for _log_name in ("", "uvicorn", "uvicorn.error", "uvicorn.access"):
+    _lg = logging.getLogger(_log_name)
+    if not any(isinstance(f, _RedactAgentKeyFilter) for f in _lg.filters):
+        _lg.addFilter(_RedactAgentKeyFilter())
 
 
 def _configure_logging() -> None:
@@ -171,7 +204,46 @@ broker: BaseBroker = MarketRouterBroker(us_broker, virtual_engine)
 trigger_store = JsonStateStore(state_dir, filename="triggers.json") if state_dir else None
 trigger_service = TriggerService(broker=broker, feed=feed, state_store=trigger_store)
 
+ai_key_store = AiKeyStore(state_dir=state_dir)
+_auth.init_ai_key_store(ai_key_store)
+ai_audit_store = AiAuditStore(state_dir=state_dir)
+ai_guard = AiRiskGuard(key_store=ai_key_store, audit_store=ai_audit_store, state_dir=state_dir)
+
 ws_manager = WebSocketManager()
+
+
+def _on_ai_control_event(event_type: str, data: dict) -> None:
+    if not ws_manager.has_subscribers():
+        return
+    _schedule_coro(
+        ws_manager.broadcast_private(
+            {"type": event_type, "data": data},
+            owner_only=True,
+        )
+    )
+
+
+ai_guard.set_event_listener(_on_ai_control_event)
+
+
+def _trigger_pre_execute_guard(trg) -> str | None:
+    try:
+        portfolio = broker.get_portfolio()
+    except Exception:
+        portfolio = None
+    try:
+        quote = feed.get_latest_quote(trg.symbol)
+    except Exception:
+        quote = None
+    return ai_guard.check_trigger_execution(
+        trg,
+        portfolio=portfolio,
+        quote=quote,
+        fx_fn=fx.usd_per_unit,
+    )
+
+
+trigger_service.set_pre_execute_guard(_trigger_pre_execute_guard)
 
 # Chart prewarming is only useful while somebody is actually looking at a
 # chart. Hand the feed a presence check instead of letting it re-parse the
@@ -255,11 +327,97 @@ async def _broadcast_order_filled(trade: Trade, order: Order) -> None:
     await ws_manager.broadcast(payload)
 
 
+async def _on_fill_async(trade: Trade, order: Order) -> None:
+    try:
+        ai_guard.sync_daily_equity_baseline(broker.get_portfolio())
+    except Exception:
+        pass
+    await _broadcast_order_filled(trade, order)
+
+
 def on_order_fill(trade: Trade, order: Order) -> None:
-    _schedule_coro(_broadcast_order_filled(trade, order))
+    try:
+        existing = ai_audit_store.get_order_attribution(order.order_id)
+        fx_rate = fx.usd_per_unit(getattr(trade, "currency", None) or getattr(order, "currency", "USD"))
+        notional_usd = float(trade.quantity) * float(trade.price) * fx_rate
+        if existing is None:
+            key_rec = ai_key_store.get_key(order.ai_key_id) if getattr(order, "ai_key_id", None) else None
+            ai_audit_store.record_order_attribution(
+                order_id=order.order_id,
+                client_order_id=getattr(order, "client_order_id", None),
+                source=getattr(order, "source", "human") or "human",
+                ai_key_id=getattr(order, "ai_key_id", None),
+                ai_key_name=key_rec.name if key_rec else None,
+                proposal_id=getattr(order, "ai_proposal_id", None),
+                ai_reason=getattr(order, "ai_reason", None),
+                symbol=order.symbol,
+                market=getattr(order, "market", "US"),
+                side=order.side.value if hasattr(order.side, "value") else str(order.side),
+                notional_usd=notional_usd,
+            )
+        pnl_delta = float(getattr(trade, "realized_pnl", 0.0) or 0.0)
+        if pnl_delta != 0.0:
+            ai_audit_store.add_realized_pnl_usd(order.order_id, pnl_delta * fx_rate)
+    except Exception as exc:
+        logger.debug("Order fill attribution failed for %s: %s", order.order_id, exc)
+    _schedule_coro(_on_fill_async(trade, order))
 
 
 def on_trigger_fired(trigger, order: Order | None) -> None:
+    if order is not None and getattr(trigger, "source", "human") == "ai":
+        try:
+            key_id = getattr(trigger, "ai_key_id", None)
+            key_rec = ai_key_store.get_key(key_id) if key_id else None
+            fx_rate = fx.usd_per_unit(getattr(order, "currency", None) or getattr(trigger, "currency", "USD"))
+            est_px = float(order.filled_avg_price or order.price or getattr(trigger, "limit_price", 0.0) or trigger.threshold or 0.0)
+            est_usd = float(order.quantity) * est_px * fx_rate
+            ai_audit_store.record_order_attribution(
+                order_id=order.order_id,
+                client_order_id=getattr(order, "client_order_id", None),
+                source="ai",
+                ai_key_id=key_id,
+                ai_key_name=key_rec.name if key_rec else None,
+                proposal_id=None,
+                ai_reason=getattr(trigger, "ai_reason", None),
+                symbol=order.symbol,
+                market=getattr(order, "market", getattr(trigger, "market", "US")),
+                side=order.side.value if hasattr(order.side, "value") else str(order.side),
+                notional_usd=est_usd,
+            )
+            if key_id:
+                ai_audit_store.increment_daily_usage(key_id, orders_delta=1, volume_usd_delta=est_usd)
+                ai_audit_store.log_event(
+                    actor_role="agent",
+                    action="trigger.fire",
+                    outcome="allowed",
+                    ai_key_id=key_id,
+                    key_prefix=key_rec.key_prefix if key_rec else None,
+                    symbol=order.symbol,
+                    market=getattr(order, "market", "US"),
+                    notional_usd=est_usd,
+                    reason_text=getattr(trigger, "ai_reason", None),
+                    related_id=order.order_id,
+                )
+        except Exception as exc:
+            logger.debug("Trigger fire attribution failed for %s: %s", getattr(trigger, "id", ""), exc)
+    elif getattr(trigger, "source", "human") == "ai" and order is None:
+        try:
+            key_id = getattr(trigger, "ai_key_id", None)
+            key_rec = ai_key_store.get_key(key_id) if key_id else None
+            ai_audit_store.log_event(
+                actor_role="agent",
+                action="trigger.fire",
+                outcome="blocked",
+                ai_key_id=key_id,
+                key_prefix=key_rec.key_prefix if key_rec else None,
+                symbol=trigger.symbol,
+                market=getattr(trigger, "market", "US"),
+                block_code="TRIGGER_FIRE_BLOCKED",
+                reason_text=getattr(trigger, "status_reason", None) or "Blocked at fire time",
+                related_id=getattr(trigger, "id", None),
+            )
+        except Exception:
+            pass
     if not ws_manager.has_subscribers():
         return
     payload = {
@@ -358,6 +516,8 @@ async def lifespan(app: FastAPI):
     # on_quote coalesced per batch), and shutdown_flush() makes one final
     # backoff-bypassing attempt so the snapshot never misses tail changes.
     virtual_engine.shutdown_flush()
+    ai_key_store.flush()
+    ai_audit_store.checkpoint()
 
 
 app = FastAPI(
@@ -376,7 +536,17 @@ app.add_middleware(
 )
 
 # Mount REST API
-app.include_router(create_api_router(broker, feed, trigger_service=trigger_service))
+app.include_router(
+    create_api_router(
+        broker,
+        feed,
+        trigger_service=trigger_service,
+        ai_key_store=ai_key_store,
+        ai_audit=ai_audit_store,
+        ai_guard=ai_guard,
+        on_key_revoked=lambda kid: _schedule_coro(ws_manager.disconnect_key(kid)),
+    )
+)
 
 
 WS_AUTH_TIMEOUT_SEC = 5.0
@@ -476,12 +646,36 @@ async def websocket_endpoint(websocket: WebSocket):
         # accept() itself failed; nothing was registered, so nothing to clean up.
         return
 
+    principal_role = "owner"
+    principal_key_id: str | None = None
+    can_portfolio = True
+
+    def _verify_ws_credential(tok: str | None) -> tuple[bool, int, str, str, str | None, bool]:
+        if not tok:
+            return False, 4401, "unauthorized", "owner", None, False
+        if token_matches(tok):
+            return True, 0, "", "owner", None, True
+        if is_agent_key_token(tok):
+            host = websocket.client.host if websocket.client else None
+            rec, err = ai_key_store.verify_key(tok, client_ip=host)
+            if rec is None:
+                if err:
+                    return False, 4403, err, "agent", None, False
+                return False, 4401, "unauthorized", "agent", None, False
+            if "market:read" not in rec.scopes:
+                return False, 4403, "Missing scope: market:read", "agent", rec.key_id, False
+            return True, 0, "", "agent", rec.key_id, ("portfolio:read" in rec.scopes)
+        return False, 4401, "unauthorized", "owner", None, False
+
     query_token = websocket.query_params.get("token")
-    authenticated = bool(query_token) and token_matches(query_token)
-    if query_token and not authenticated:
-        logger.warning("WebSocket rejected: invalid query token")
-        await ws_manager.close(websocket, code=4401, reason="unauthorized")
-        return
+    authenticated = False
+    if query_token:
+        ok, code, reason, principal_role, principal_key_id, can_portfolio = _verify_ws_credential(query_token)
+        if not ok:
+            logger.warning("WebSocket rejected: invalid query token (%s)", reason)
+            await ws_manager.close(websocket, code=code, reason=reason)
+            return
+        authenticated = True
 
     # Credential source for the log line; the session cookie is the
     # browser's normal path (same-origin handshake carries it automatically,
@@ -500,13 +694,14 @@ async def websocket_endpoint(websocket: WebSocket):
             )
         except Exception:
             first = None
-        if not (
-            isinstance(first, dict)
-            and first.get("action") == "AUTH"
-            and token_matches(first.get("token"))
-        ):
+        if not (isinstance(first, dict) and first.get("action") == "AUTH"):
             logger.warning("WebSocket rejected: missing or invalid AUTH frame")
             await ws_manager.close(websocket, code=4401, reason="unauthorized")
+            return
+        ok, code, reason, principal_role, principal_key_id, can_portfolio = _verify_ws_credential(first.get("token"))
+        if not ok:
+            logger.warning("WebSocket rejected: invalid AUTH credential (%s)", reason)
+            await ws_manager.close(websocket, code=code, reason=reason)
             return
         auth_via = "frame"
 
@@ -516,8 +711,14 @@ async def websocket_endpoint(websocket: WebSocket):
         len(ws_manager.active_connections),
     )
     # Only now may this socket receive a single byte.
-    ws_manager.mark_authenticated(websocket)
-    await _send_portfolio_snapshot(websocket)
+    ws_manager.mark_authenticated(
+        websocket,
+        role=principal_role,
+        key_id=principal_key_id,
+        can_portfolio=can_portfolio,
+    )
+    if can_portfolio:
+        await _send_portfolio_snapshot(websocket)
 
     try:
         while True:
