@@ -3,23 +3,23 @@
 
 # Schwab Trader Hub
 
-**Production-Ready US Equities Paper Trading, Real-Time Market Telemetry & Quantitative Model Feature Gateway**
+**Multi-Market Paper Trading Hub (US · HK · JP · CN · 24/7 Crypto), Real-Time Telemetry & Quantitative Model Gateway**
 
 [![License](https://img.shields.io/badge/license-MIT-green.svg?style=flat-square)](LICENSE)
 [![Python Version](https://img.shields.io/badge/Python-3.11+-3776AB.svg?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![Frontend](https://img.shields.io/badge/Frontend-React_18_%7C_TypeScript_%7C_Vite-61DAFB.svg?style=flat-square&logo=react&logoColor=white)](frontend/)
 [![Charts](https://img.shields.io/badge/Charts-TradingView_Lightweight_Charts-blue.svg?style=flat-square)](https://tradingview.github.io/lightweight-charts/)
-[![Architecture](https://img.shields.io/badge/Architecture-Full--Duplex_WebSocket_%7C_Virtual_Ledger-orange.svg?style=flat-square)](backend/)
-[![Tests](https://img.shields.io/badge/tests-504%20passed-brightgreen.svg?style=flat-square)]()
+[![Architecture](https://img.shields.io/badge/Architecture-Full--Duplex_WebSocket_%7C_Multi--Market_Router-orange.svg?style=flat-square)](docs/DEVELOPMENT.md)
+[![Dev Guide](https://img.shields.io/badge/Docs-DEVELOPMENT.md-blueviolet.svg?style=flat-square)](docs/DEVELOPMENT.md)
 
-[English](./README.md) · [简体中文](./README.zh-CN.md) · [Core Features](#core-features) · [Architecture](#system-architecture) · [Quick Start](#quick-start) · [Trading & Quant](#paper-trading--quant-model-integration) · [Testing](#testing--quality-assurance)
+[English](./README.md) · [简体中文](./README.zh-CN.md) · [Development Guide](./docs/DEVELOPMENT.md) · [Core Features](#core-features) · [Architecture](#system-architecture) · [Quick Start](#quick-start) · [Trading & Quant](#paper-trading--quant-model-integration) · [Testing](#testing--quality-assurance)
 
 <br>
 
 <p align="center">
-  <b>Terminates real capital risk, broker rate-limit penalties, and fragile data pipelines when validating equity trading strategies.</b><br>
-  Engineered with high-throughput FastAPI async WebSocket streamer backends, TradingView Lightweight Charts rendering sub-millisecond price action, and a deterministic virtual matching ledger.<br>
-  Delivers realistic slippage and position cost tracking, limit and stop-loss order matching, unified multi-market Alpaca and Yahoo Finance data adapters, Pandas/Polars feature matrix exports, and structured LLM tool-calling contexts.
+  <b>Unified multi-market paper & simulated execution across US Equities, HKEX, TSE, China A-Shares, and 24/7 Spot Crypto.</b><br>
+  Engineered with FastAPI async WebSockets (25 FPS quote conflation), TradingView Lightweight Charts with deep cursor pagination, a Web Worker order-book engine, and deterministic virtual/paper order routing (`AlpacaPaperBroker` + `VirtualMatchingEngine`).<br>
+  Includes a global multi-market Overview dashboard, Coinbase Exchange L2 depth & live tape for crypto, Yahoo/DefeatBeta historical fallbacks, and structured LLM tool-calling contexts.
 </p>
 
 </div>
@@ -49,9 +49,12 @@ When developing algorithmic models, AI trading agents, or intraday execution str
 | **Virtual Matching Engine**| Realistic ledger accounting | Executes market orders against real-time Ask/Bid quotes, supports Limit and Stop orders, and enforces strict buying-power guards. |
 | **AI Model Context** | LLM Tool-Calling interface | Dedicated `/api/market/model-context` endpoint outputs real-time quotes, technical indicators (RSI/SMA), and positions in clean JSON. |
 | **Time-Series Matrix** | Quant pipeline exports | `ModelFeatureExporter` transforms raw bars and order-book snapshots directly into Pandas or Polars DataFrame matrices. |
-| **Multi-Market Adapters** | Schwab, Alpaca & Yahoo | Decoupled adapter architecture supporting Charles Schwab live streamers, Alpaca market feeds, and Yahoo Finance historical bars. |
-| **Broker Abstraction Layer**| Zero-friction live trading | Implements `BaseBroker` contract; transition from `VirtualBroker` to `SchwabLiveBroker` by updating credentials in config. |
-| **Full-Stack Test Coverage**| 247 automated regression tests | 169 backend unit/integration tests and 78 frontend Vitest specs covering ledger math, order books, and WebSocket scrubbing. |
+| **Multi-Market Support** | US · HK · JP · CN · CRYPTO | Enforces per-market tick tiers, board lots, `T+0`/`T+1` settlement, CN price limits (`±10%`/`±20%`), and 8-decimal fractional crypto quantities via `markets.py`. |
+| **Deep Historical K-Lines** | Uncapped cursor paging | Combines tiered `BarCache` (disk-only history segments), Yahoo v8 (`59d` ceiling), Alpaca IEX REST backfill (`2016+`), and DuckDB DefeatBeta Parquet daily fallback. |
+| **24/7 Crypto & Global Overview** | Coinbase L2 + Candles + Macro | Dedicated `CryptoFeedService` for Coinbase Exchange L2 depth, live tape, native `/candles` OHLCV (with Yahoo fallback), and CoinGecko/Fear & Greed macro + 12 global indices. |
+| **Server-Side Price Triggers** | Persistent background execution | `TriggerService` persists conditional and OCO TP/SL triggers in `triggers.json`, evaluates live ticks 24/7 across active feeds, and pushes `TRIGGER_FIRED` events over WS. |
+| **Broker Abstraction Layer** | Multi-engine routing | `MarketRouterBroker` routes US to `AlpacaPaperBroker` and non-US/Crypto to `VirtualMatchingEngine` with unified FX conversion and union-grid equity history. |
+| **Full-Stack Documentation & Tests** | See [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md) | Automated `pytest` backend suite (`backend/tests/`) and Vitest + TypeScript frontend checks (`frontend/src/**/*.test.ts`). |
 
 ---
 
@@ -160,7 +163,7 @@ Once running:
 - **Initial Capital**: Initialized with **$10,000.00** in virtual buying power, resettable via the top navigation bar.
 - **Market Orders**: Fills immediately at the real-time Ask for buys and Bid for sells, accounting for live slippage.
 - **Dynamic Cost Line**: Opening a position projects a blue weighted average cost line across TradingView charts, updating alongside floating PnL.
-- **Limit & Stop Orders**: Supports Limit and Stop orders triggered automatically when live market prices breach defined thresholds.
+- **Limit, Stop & Server Triggers**: Supports Limit/Stop orders plus persistent server-managed conditional & OCO TP/SL triggers (`/api/triggers`) synced via WebSocket.
 
 ### 2. AI Agent & Quantitative Modeling
 
@@ -206,15 +209,17 @@ Once trading strategies have been validated:
 The repository includes comprehensive automated test suites covering matching algorithms, WebSocket scrubbing, and edge cases:
 
 ```bash
-# 1. Run backend unit and integration test suite (169 passing)
+# 1. Run backend test suite (offline simulation + virtual broker mode)
 cd backend
-source .venv/bin/activate
-pytest -v
+MARKET_DATA_PROVIDER=simulation BROKER_PROVIDER=virtual FX_ENABLED=0 INTL_MARKET_DATA=0 STATE_DIR=off \
+  .venv/bin/python -m pytest -q
 
-# 2. Run frontend Vitest test suite (78 passing)
+# 2. Run frontend TypeScript check and Vitest suite
 cd ../frontend
-npm test
+npx tsc --noEmit && npm test -- --run
 ```
+
+> For full architecture diagrams, multi-market rules, API/WebSocket contracts, CI/CD deployment, and current code-review findings, see **[docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md)**.
 
 Test coverage includes:
 - Virtual ledger calculations and weighted average cost tracking (Buy, Partial Sell, Close, PnL);
@@ -230,7 +235,7 @@ Test coverage includes:
 Contributions are welcome. Please ensure all tests pass prior to submitting changes:
 
 ```bash
-cd backend && pytest && cd ../frontend && npm test
+cd backend && MARKET_DATA_PROVIDER=simulation BROKER_PROVIDER=virtual FX_ENABLED=0 INTL_MARKET_DATA=0 STATE_DIR=off .venv/bin/python -m pytest -q && cd ../frontend && npx tsc --noEmit && npm test -- --run
 ```
 
 Licensed under the [MIT License](LICENSE).

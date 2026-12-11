@@ -4,8 +4,8 @@ After=network.target
 
 [Service]
 Type=simple
-User=mango
-Group=mango
+User=schwab-deploy
+Group=schwab-deploy
 WorkingDirectory=/opt/schwab-trader/backend
 Environment="PYTHONPATH=/opt/schwab-trader/backend"
 Environment="MARKET_DATA_PROVIDER=alpaca"
@@ -18,14 +18,11 @@ RestartSec=5
 KillSignal=SIGTERM
 TimeoutStopSec=10
 
-# --- Resource protection (added 2026-11-12) ---------------------------------
-# Root cause: the VPS has 958MB RAM and shares the host with ad-hoc dev
-# loads (e.g. `go test` compiling modernc.org/libc on the same box). Under
-# that pressure the kernel swapped this service out (79MB in swap); the main
-# thread then stalled in do_swap_page on EVERY request — health/bars timed
-# out at 30s+ while the process itself was "active" and the journal was
-# clean. Fix: protect the service in the cgroup hierarchy instead of
-# hoping the box stays quiet.
+# --- Resource protection (added 2026-11-12; aligned to aws-oregon 2026-12) ----
+# Originally added after cgroup swap stalls on a tighter legacy VPS; kept on
+# aws-oregon (2 vCPU / 2GB RAM) so the single-process Python backend stays
+# memory-resident and prioritized if background/build workloads compete for CPU,
+# memory, or disk I/O.
 #
 # MemoryLow: when global reclaim kicks in, OTHER cgroups reclaim first;
 # this service's working set stays resident. 400M is ~2/3 of peak RSS

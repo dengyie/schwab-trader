@@ -6,7 +6,20 @@ import { useWatchlistStore, selectSelectedSymbol } from '../../store/watchlistSt
 import { useMarketsStore, marketCodeOfSymbol } from '../../store/marketsStore';
 import { notification, type ToastKey } from '../../store/notificationStore';
 import { currencySymbol, roundToTick } from '../../utils/money';
-import { formatClockMoment } from '../../utils/timeFormat';
+import {
+  parseBaseAsset,
+  stepQuantityFromMax,
+  isQuantityInvalidForMarket,
+  getLotQuantityError,
+  computePriceBand,
+  isPriceOutOfBand,
+  snapPriceToMarketTick,
+  computeOrderCostUsd,
+  evaluateBuyingPowerTier,
+  isShortSellWarning,
+  formatClosedQueuedMessage,
+  orderBlockToMessage,
+} from '../../utils/orderValidation';
 import { useI18n, formatMessage } from '../../i18n';
 import { toast } from '../Toast';
 import { Icon } from '../Icon';
@@ -115,7 +128,7 @@ export function OrderEntry({ priceFromOrderBook, sideFromOrderBook, compact: _co
 
   const selectedSymbol = useWatchlistStore(selectSelectedSymbol);
   const symbol = selectedSymbol || orderBookSymbol || 'SPY';
-  const baseAsset = symbol.replace(/-(USD|USDT|USDC|BTC|ETH)$/i, '').replace(/\/(USD|USDT|USDC)$/i, '').replace(/USDT$/i, '');
+  const baseAsset = parseBaseAsset(symbol);
 
   // 多市场：币种、每手、小数份额、最小跳动、涨跌停、交易时段全部来自市场注册表。
   const markets = useMarketsStore((s) => s.markets);
@@ -143,33 +156,13 @@ export function OrderEntry({ priceFromOrderBook, sideFromOrderBook, compact: _co
   const tickFor = (value: number) => useMarketsStore.getState().tickSizeFor(symbol, value);
 
   // A 股涨跌停区间：以昨收/最新价为基准，超出直接拦在提交前。
-  const priceBand = (() => {
-    if (!priceLimitPct) return null;
-    const ref = parseFloat(metrics?.mid || '0');
-    if (!(ref > 0)) return null;
-    const pct = priceLimitPct / 100;
-    return { low: ref * (1 - pct), high: ref * (1 + pct) };
-  })();
+  const priceBand = computePriceBand(priceLimitPct, parseFloat(metrics?.mid || '0'));
 
-  const priceOutOfBand = (value: string): boolean => {
-    if (!priceBand || !value) return false;
-    const p = parseFloat(value);
-    if (!(p > 0)) return false;
-    return p < priceBand.low - 1e-9 || p > priceBand.high + 1e-9;
-  };
+  const priceOutOfBand = (value: string): boolean => isPriceOutOfBand(value, priceBand);
 
   // 数量校验：非零股市场要求整数手数（US 须整数股，HK/JP/CN 须每手整数倍）。
-  const quantityNotLot = (value: string): boolean => {
-    if (!value) return false;
-    const q = parseFloat(value);
-    if (!(q > 0)) return false;
-    if (supportsFractional) return false;
-    if (Math.abs(q - Math.round(q)) > 1e-9) return true;
-    if (lotSize > 1) {
-      return Math.abs(q / lotSize - Math.round(q / lotSize)) > 1e-9;
-    }
-    return false;
-  };
+  const quantityNotLot = (value: string): boolean =>
+    isQuantityInvalidForMarket(value, { supportsFractional, lotSize });
 
   // Reset fields when category changes
   useEffect(() => {
@@ -253,18 +246,8 @@ export function OrderEntry({ priceFromOrderBook, sideFromOrderBook, compact: _co
 
   const updateQuantityFromPercent = useCallback((pct: number) => {
     const max = getMaxQuantity();
-    if (max > 0) {
-      const raw = (max * pct) / 100;
-      if (supportsFractional) {
-        const dec = raw >= 10 ? 3 : raw >= 0.1 ? 4 : 6;
-        const stepped = Number(raw.toFixed(dec));
-        if (stepped > 0) setQuantity(String(stepped));
-      } else {
-        // 整手向下取整：港股/日股/A 股买入必须是每手股数的整数倍。
-        const stepped = Math.floor(raw / lotSize) * lotSize;
-        if (stepped > 0) setQuantity(String(stepped));
-      }
-    }
+    const stepped = stepQuantityFromMax(max, pct, { supportsFractional, lotSize });
+    if (stepped !== null) setQuantity(String(stepped));
   }, [getMaxQuantity, lotSize, supportsFractional]);
 
   useEffect(() => {
@@ -367,57 +350,42 @@ export function OrderEntry({ priceFromOrderBook, sideFromOrderBook, compact: _co
       return;
     }
     if (quantityNotLot(quantity)) {
-      toast.warning(
-        lotSize > 1
-          ? (t.orderEntry.lotError || `Quantity must be a multiple of ${lotSize}`)
-          : 'Order quantity must be a whole number of shares',
-      );
+      toast.warning(getLotQuantityError(lotSize, t.orderEntry.lotError));
       return;
     }
     // F2 (2026-11-28 GUI test): tiered buying-power check. Hard-block only
     // when the venue couldn't fill it at all; cash < total ≤ buying power is
     // legitimate RegT margin — warn and let it through.
-    const costUsd = (() => {
-      const effectivePrice = orderCategory === 'spot'
-        ? (type === 'limit' ? parseFloat(price) : parseFloat(metrics?.mid || '0'))
-        : parseFloat(limitPrice || triggerPrice || ocoLimitPrice || '0');
-      const q = parseFloat(quantity);
-      if (!Number.isFinite(effectivePrice) || !Number.isFinite(q)) return 0;
-      const rate = isForeignMarket ? useMarketsStore.getState().usdPerUnit(quoteAsset) : 1;
-      const fx = Number.isFinite(rate) && rate > 0 ? rate : 1;
-      return effectivePrice * q * fx;
-    })();
-    if (side === 'buy' && costUsd > 0) {
-      if (costUsd > buyingPower + 1e-6) {
-        toast.error(
-          (t.toast.insufficientBuyingPower || '购买力不足：订单总额 {total} 超过购买力 {power}')
-            .replace('{total}', `$${costUsd.toFixed(2)}`)
-            .replace('{power}', `$${buyingPower.toFixed(2)}`),
-        );
-        return;
-      }
-      const cashAvail = parseFloat(quoteBalance?.available || '0');
-      if (costUsd > cashAvail + 1e-6) {
-        // margin territory
-        toast.warning(
-          (t.toast.marginWarning || '订单将动用保证金（总额 {total} > 现金 {cash}），成交依赖购买力 {power}')
-            .replace('{total}', `$${costUsd.toFixed(2)}`)
-            .replace('{cash}', `$${cashAvail.toFixed(2)}`)
-            .replace('{power}', `$${buyingPower.toFixed(2)}`),
-        );
-      }
+    const effectivePrice = orderCategory === 'spot'
+      ? (type === 'limit' ? parseFloat(price) : parseFloat(metrics?.mid || '0'))
+      : parseFloat(limitPrice || triggerPrice || ocoLimitPrice || '0');
+    const usdPerUnit = isForeignMarket ? useMarketsStore.getState().usdPerUnit(quoteAsset) : 1;
+    const costUsd = computeOrderCostUsd(effectivePrice, qtyNum, isForeignMarket, usdPerUnit);
+    const cashAvail = parseFloat(quoteBalance?.available || '0');
+    const bpTier = evaluateBuyingPowerTier({ side, costUsd, buyingPower, cashAvailable: cashAvail });
+    if (bpTier.status === 'exceeds') {
+      toast.error(
+        (t.toast.insufficientBuyingPower || '购买力不足：订单总额 {total} 超过购买力 {power}')
+          .replace('{total}', bpTier.totalStr)
+          .replace('{power}', bpTier.powerStr),
+      );
+      return;
+    }
+    if (bpTier.status === 'margin') {
+      toast.warning(
+        (t.toast.marginWarning || '订单将动用保证金（总额 {total} > 现金 {cash}），成交依赖购买力 {power}')
+          .replace('{total}', bpTier.totalStr)
+          .replace('{cash}', bpTier.cashStr)
+          .replace('{power}', bpTier.powerStr),
+      );
     }
     // F1 (2026-11-28 GUI test): naked short is accepted by the Alpaca margin
     // account but hard-rejected at fill time by the virtual ledger — warn,
     // don't block.
-    if (side === 'sell' && baseBalance) {
-      const held = parseFloat(baseBalance.available);
-      const q = parseFloat(quantity);
-      if (Number.isFinite(q) && q > held + 1e-9) {
-        toast.warning(
-          (t.toast.shortSellWarning || '卖出数量超过持仓：超出部分将做空（Alpaca 保证金账户支持，虚拟账本成交时会拒绝）'),
-        );
-      }
+    if (isShortSellWarning({ side, baseAvailable: baseBalance?.available, quantity: qtyNum })) {
+      toast.warning(
+        t.toast.shortSellWarning || '卖出数量超过持仓：超出部分将做空（Alpaca 保证金账户支持，虚拟账本成交时会拒绝）',
+      );
     }
     // OCO / 追踪止损是本地撮合特性，外币市场由后端虚拟引擎记账，不支持。
     if (isForeignMarket && (orderCategory === 'oco' || type === 'trailing_stop')) {
@@ -435,16 +403,12 @@ export function OrderEntry({ priceFromOrderBook, sideFromOrderBook, compact: _co
     }
     // 港交所/东证/上交所只接受其最小跳动倍数。
     if (isForeignMarket && pricedForBand) {
-      const p = parseFloat(pricedForBand);
-      if (p > 0) {
-        const tick = tickFor(p);
-        if (Math.abs(roundToTick(p, tick) - p) > 1e-9) {
-          const tickDec = Math.max(priceDecimals, (String(tick).split('.')[1] || '').length);
-          setPrice(roundToTick(p, tick).toFixed(tickDec));
-          setLimitPrice(roundToTick(p, tick).toFixed(tickDec));
-          toast.warning(t.orderEntry.tickError || `Price snapped to the ${tick} tick`);
-          return;
-        }
+      const snappedResult = snapPriceToMarketTick(pricedForBand, tickFor, priceDecimals);
+      if (snappedResult) {
+        setPrice(snappedResult.snapped);
+        setLimitPrice(snappedResult.snapped);
+        toast.warning(t.orderEntry.tickError || `Price snapped to the ${snappedResult.tick} tick`);
+        return;
       }
     }
 
@@ -536,11 +500,11 @@ export function OrderEntry({ priceFromOrderBook, sideFromOrderBook, compact: _co
       // "已提交"误读成"已即时成交"。
       const restingNow = marketClosed && orderCategory === 'spot' && type === 'limit';
       if (restingNow) {
-        const nextOpen = formatClockMoment(marketClock?.next_open, marketClock?.timezone);
         toast.warning(
-          nextOpen
-            ? (t.toast.orderQueuedForOpen || '订单已提交，将在下次开盘后生效：{time}').replace('{time}', nextOpen)
-            : (t.toast.orderQueued || '订单已提交，将在下次开盘后生效'),
+          formatClosedQueuedMessage(marketClock?.next_open, marketClock?.timezone, {
+            queuedForOpen: t.toast.orderQueuedForOpen,
+            queued: t.toast.orderQueued,
+          }),
           6000,
         );
       } else {
@@ -570,25 +534,7 @@ export function OrderEntry({ priceFromOrderBook, sideFromOrderBook, compact: _co
       setShowDegradedConfirm(false);
       setFocusMode(false);
     } else if (order && 'blocked' in order) {
-      // The store refused to build the order. Name the real cause — the old
-      // catch-all "insufficient balance" sent users chasing the wrong
-      // problem during a routine feed resync (2026-11-16 review).
-      // (2026-11-23 review P3) createOCOOrder 也返回结构化拒绝原因了，新增
-      // invalid_params / markets_loading 两个映射，不再落进 insufficientBalance。
-      const blockToast: Record<string, string | undefined> = {
-        data_confidence: t.orderEntry.resyncingBlock,
-        invalid_quantity: t.orderEntry.invalidAmount,
-        invalid_params: t.orderEntry.invalidPrice,
-        missing_price: t.orderEntry.invalidPrice,
-        missing_trigger: t.orderEntry?.invalidTriggerPrice,
-        lot_floor_zero: t.orderEntry.lotError,
-        markets_loading: t.orderEntry.marketsLoading,
-      };
-      toast.warning(
-        blockToast[order.blocked]
-          || t.orderEntry.invalidAmount
-          || 'Order could not be created',
-      );
+      toast.warning(orderBlockToMessage(order.blocked, t.orderEntry));
     } else {
       toast.error(t.orderEntry.insufficientBalance);
     }

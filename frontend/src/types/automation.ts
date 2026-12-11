@@ -38,6 +38,10 @@ export interface Trigger {
   triggerCount: number;          // 触发次数
   successCount: number;          // 成功次数
   failCount: number;             // 失败次数
+
+  // 服务端持久化触发器（2026-12-12：order 类条件/止盈止损同步到 /api/triggers）
+  serverManaged?: boolean;       // true 表示由后端 TriggerService 托管执行，前端不再重复下单
+  triggeredOrderId?: string;     // 后端触发生成的真实/仿真订单 ID
 }
 
 export interface TriggerCondition {

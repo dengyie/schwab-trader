@@ -15,7 +15,167 @@ import { useMarketStore } from './marketStore';
 import { useWalletStore } from './walletStore';
 import { useAuthStore } from './authStore';
 import { useMarketsStore, marketCodeOfSymbol } from './marketsStore';
-import { apiJson } from '../services/apiClient';
+import { apiFetch, apiJson, ApiError } from '../services/apiClient';
+
+export interface BackendTriggerDTO {
+  id: string;
+  symbol: string;
+  market?: string;
+  trigger_type: string;
+  price_source: 'last' | 'bid' | 'ask' | 'mid';
+  operator: 'gte' | 'lte';
+  threshold: number;
+  side: string;
+  order_type: string;
+  limit_price?: number | null;
+  quantity_mode: 'fixed' | 'percent';
+  quantity_value: number;
+  time_in_force?: string | null;
+  linked_trigger_id?: string | null;
+  status: TriggerStatus;
+  status_reason?: string | null;
+  triggered_order_id?: string | null;
+  trigger_count?: number;
+  created_at: string | number;
+  updated_at: string | number;
+  triggered_at?: string | number | null;
+}
+
+const pendingServerCreates = new Set<string>();
+let fetchTriggersSeq = 0;
+
+function parseServerTimestamp(value: string | number | null | undefined, fallback: number): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallback;
+}
+
+export function mapBackendTrigger(dto: BackendTriggerDTO, existing?: Trigger): Trigger {
+  const now = Date.now();
+  const normalizedType =
+    dto.trigger_type === 'takeProfit' || dto.trigger_type === 'stopLoss' || dto.trigger_type === 'conditional'
+      ? dto.trigger_type
+      : 'conditional';
+  const orderType = (dto.order_type || 'MARKET').toUpperCase() === 'LIMIT' ? 'limit' : 'market';
+  return {
+    id: dto.id,
+    symbol: dto.symbol,
+    type: normalizedType,
+    status: dto.status,
+    statusReason: dto.status_reason ?? undefined,
+    enabled: dto.status === 'armed' || dto.status === 'blocked',
+    condition: {
+      priceSource: dto.price_source || 'last',
+      operator: dto.operator || 'gte',
+      threshold: String(dto.threshold),
+      direction: dto.operator === 'lte' ? 'down' : 'up',
+      debounceMs: existing?.condition.debounceMs ?? 1000,
+      cooldownMs: existing?.condition.cooldownMs ?? 60000,
+    },
+    action: {
+      type: 'order',
+      side: (dto.side || 'BUY').toLowerCase() === 'sell' ? 'sell' : 'buy',
+      orderType,
+      limitPrice: orderType === 'limit' && dto.limit_price != null ? String(dto.limit_price) : undefined,
+      quantityMode: dto.quantity_mode === 'percent' ? 'percent' : 'fixed',
+      quantityValue: String(dto.quantity_value),
+      timeInForce: dto.time_in_force === 'IOC' ? 'IOC' : 'GTC',
+    },
+    positionId: existing?.positionId,
+    linkedTriggerId: dto.linked_trigger_id ?? existing?.linkedTriggerId,
+    allowDegraded: existing?.allowDegraded ?? false,
+    repeat: existing?.repeat ?? false,
+    createdAt: parseServerTimestamp(dto.created_at, existing?.createdAt ?? now),
+    updatedAt: parseServerTimestamp(dto.updated_at, now),
+    expiresAt: existing?.expiresAt,
+    lastTriggeredAt: dto.triggered_at ? parseServerTimestamp(dto.triggered_at, now) : existing?.lastTriggeredAt,
+    triggerCount: dto.trigger_count ?? existing?.triggerCount ?? 0,
+    successCount: dto.status === 'completed' ? Math.max(1, existing?.successCount ?? 0) : (existing?.successCount ?? 0),
+    failCount: dto.status === 'failed' ? Math.max(1, existing?.failCount ?? 0) : (existing?.failCount ?? 0),
+    serverManaged: true,
+    triggeredOrderId: dto.triggered_order_id ?? existing?.triggeredOrderId,
+  };
+}
+
+async function syncCreateTriggerToBackend(trigger: Trigger): Promise<void> {
+  try {
+    const dto = await apiJson<BackendTriggerDTO>('/triggers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: trigger.id,
+        symbol: trigger.symbol,
+        trigger_type: trigger.type,
+        price_source: trigger.condition.priceSource,
+        operator: trigger.condition.operator,
+        threshold: Number(trigger.condition.threshold),
+        side: (trigger.action.side || 'buy').toUpperCase(),
+        order_type: trigger.action.orderType === 'limit' ? 'LIMIT' : 'MARKET',
+        limit_price:
+          trigger.action.orderType === 'limit' && trigger.action.limitPrice
+            ? Number(trigger.action.limitPrice)
+            : null,
+        quantity_mode: trigger.action.quantityMode,
+        quantity_value: Number(trigger.action.quantityValue),
+        time_in_force: trigger.action.timeInForce || 'GTC',
+        linked_trigger_id: trigger.linkedTriggerId ?? null,
+      }),
+    });
+    useAutomationStore.setState((st) => ({
+      triggers: st.triggers.map((t) => (t.id === trigger.id ? mapBackendTrigger(dto, t) : t)),
+    }));
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) return;
+    let reason = err instanceof Error ? err.message : 'Server sync failed';
+    if (err instanceof ApiError) {
+      reason = `Server rejected trigger (${err.status})`;
+    }
+    useAutomationStore.setState((st) => ({
+      triggers: st.triggers.map((t) =>
+        t.id === trigger.id
+          ? {
+              ...t,
+              status: 'failed' as TriggerStatus,
+              enabled: false,
+              serverManaged: false,
+              statusReason: reason,
+              updatedAt: Date.now(),
+            }
+          : t
+      ),
+    }));
+  } finally {
+    pendingServerCreates.delete(trigger.id);
+  }
+}
+
+async function syncPatchTriggerStatus(id: string, status: 'armed' | 'paused' | 'cancelled'): Promise<void> {
+  try {
+    const dto = await apiJson<BackendTriggerDTO>(`/triggers/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status }),
+    });
+    useAutomationStore.setState((st) => ({
+      triggers: st.triggers.map((t) => (t.id === id ? mapBackendTrigger(dto, t) : t)),
+    }));
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 401 || err.status === 404)) return;
+    console.warn('[AutomationStore] Failed to sync trigger status:', err);
+  }
+}
+
+async function syncDeleteTrigger(id: string): Promise<void> {
+  try {
+    await apiFetch(`/triggers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 401 || err.status === 404)) return;
+    console.warn('[AutomationStore] Failed to delete trigger on server:', err);
+  }
+}
 
 // ===== Constants =====
 // Execution configuration (reserved for future use)
@@ -38,6 +198,8 @@ interface AutomationState {
   removeTrigger: (id: string) => void;
   pauseTrigger: (id: string) => void;
   resumeTrigger: (id: string) => void;
+  fetchTriggers: () => Promise<void>;
+  applyBackendTriggerEvent: (dto: BackendTriggerDTO, orderId?: string | null) => void;
   
   // Actions - Engine
   startEngine: () => void;
@@ -134,6 +296,16 @@ export const useAutomationStore = create<AutomationState>()(
         addTrigger: (params) => {
           const now = Date.now();
           const { id, ...rest } = params;
+          const thresholdNum = Number(params.condition.threshold);
+          const qtyNum = Number(params.action.quantityValue);
+          const shouldSyncServer =
+            params.serverManaged !== false &&
+            params.action.type === 'order' &&
+            useAuthStore.getState().isAuthenticated &&
+            Number.isFinite(thresholdNum) &&
+            thresholdNum > 0 &&
+            Number.isFinite(qtyNum) &&
+            qtyNum > 0;
           const trigger: Trigger = {
             ...rest,
             id: id || uuidv4(),
@@ -143,11 +315,17 @@ export const useAutomationStore = create<AutomationState>()(
             triggerCount: 0,
             successCount: 0,
             failCount: 0,
+            serverManaged: shouldSyncServer,
           };
 
           set((state) => ({
             triggers: [trigger, ...state.triggers],
           }));
+
+          if (shouldSyncServer) {
+            pendingServerCreates.add(trigger.id);
+            void syncCreateTriggerToBackend(trigger);
+          }
 
           return trigger;
         },
@@ -155,23 +333,110 @@ export const useAutomationStore = create<AutomationState>()(
         updateTriggerStatus: (id, status, reason) => {
           set((state) => ({
             triggers: state.triggers.map((t) =>
-              t.id === id ? { ...t, status, statusReason: reason, updatedAt: Date.now() } : t
+              t.id === id
+                ? {
+                    ...t,
+                    status,
+                    enabled: status === 'armed' || status === 'blocked',
+                    statusReason: reason,
+                    updatedAt: Date.now(),
+                  }
+                : t
             ),
           }));
         },
 
         removeTrigger: (id) => {
+          const existing = get().getTrigger(id);
           set((state) => ({
             triggers: state.triggers.filter((t) => t.id !== id),
           }));
+          if (existing?.serverManaged && useAuthStore.getState().isAuthenticated) {
+            pendingServerCreates.delete(id);
+            void syncDeleteTrigger(id);
+          }
         },
 
         pauseTrigger: (id) => {
+          const existing = get().getTrigger(id);
           get().updateTriggerStatus(id, 'paused');
+          if (existing?.serverManaged && useAuthStore.getState().isAuthenticated) {
+            void syncPatchTriggerStatus(id, 'paused');
+          }
         },
 
         resumeTrigger: (id) => {
+          const existing = get().getTrigger(id);
           get().updateTriggerStatus(id, 'armed');
+          if (existing?.serverManaged && useAuthStore.getState().isAuthenticated) {
+            void syncPatchTriggerStatus(id, 'armed');
+          }
+        },
+
+        fetchTriggers: async () => {
+          if (!useAuthStore.getState().isAuthenticated) return;
+          const seq = ++fetchTriggersSeq;
+          try {
+            const rows = await apiJson<BackendTriggerDTO[]>('/triggers');
+            if (seq !== fetchTriggersSeq) return;
+            set((state) => {
+              const byId = new Map(state.triggers.map((t) => [t.id, t]));
+              const serverMapped = rows.map((dto) => mapBackendTrigger(dto, byId.get(dto.id)));
+              const serverIds = new Set(serverMapped.map((t) => t.id));
+              const localOnly = state.triggers.filter(
+                (t) => (!t.serverManaged || pendingServerCreates.has(t.id)) && !serverIds.has(t.id)
+              );
+              const merged = [...serverMapped, ...localOnly].sort((a, b) => b.createdAt - a.createdAt);
+              return { triggers: merged };
+            });
+          } catch (err) {
+            if (err instanceof ApiError && err.status === 401) return;
+            console.warn('[AutomationStore] Failed to fetch server triggers:', err);
+          }
+        },
+
+        applyBackendTriggerEvent: (dto, orderId) => {
+          const updatedAtMs = parseServerTimestamp(dto.updated_at, Date.now());
+          const firedAtMs = parseServerTimestamp(dto.triggered_at ?? dto.updated_at, updatedAtMs);
+          set((state) => {
+            const existing = state.triggers.find((t) => t.id === dto.id);
+            const mapped = mapBackendTrigger(dto, existing);
+            if (orderId) mapped.triggeredOrderId = orderId;
+            const nextTriggers = existing
+              ? state.triggers.map((t) => (t.id === dto.id ? mapped : t))
+              : [mapped, ...state.triggers];
+
+            // Record an execution log once per terminal/fired event without duplicating across retries.
+            const alreadyLogged = state.executionLogs.some(
+              (log) => log.triggerId === dto.id && Math.abs(log.firedAt - firedAtMs) < 1000
+            );
+            const isExecutionOutcome = dto.status === 'completed' || dto.status === 'failed';
+            const nextLogs =
+              isExecutionOutcome && !alreadyLogged
+                ? [
+                    {
+                      id: uuidv4(),
+                      triggerId: dto.id,
+                      firedAt: firedAtMs,
+                      observedPrice: String(dto.threshold),
+                      confidenceLevel: 'live' as DataConfidenceLevel,
+                      confidenceReason: 'Server trigger engine',
+                      reason: dto.status_reason ?? undefined,
+                      result: dto.status === 'completed' ? ('success' as const) : ('failed' as const),
+                      orderId: mapped.triggeredOrderId,
+                      errorCode: dto.status === 'failed' ? ('ORDER_REJECTED' as AutomationErrorCode) : undefined,
+                      errorMessage: dto.status === 'failed' ? (dto.status_reason ?? 'Server execution failed') : undefined,
+                      executionLatencyMs: 0,
+                    },
+                    ...state.executionLogs,
+                  ].slice(0, 1000)
+                : state.executionLogs;
+
+            return {
+              triggers: nextTriggers,
+              executionLogs: nextLogs,
+            };
+          });
         },
 
         startEngine: () => {
@@ -191,6 +456,8 @@ export const useAutomationStore = create<AutomationState>()(
          * stop-losses (2026-11-16 review). */
         resetForLogout: () => {
           get().stopEngine();
+          pendingServerCreates.clear();
+          fetchTriggersSeq++;
           set({ triggers: [], executionLogs: [] });
           lastPricesClear();
         },
@@ -214,6 +481,7 @@ export const useAutomationStore = create<AutomationState>()(
 
           const armedTriggers = state.triggers.filter(
             (t) =>
+              !t.serverManaged &&
               t.symbol === symbol &&
               t.condition.priceSource === source &&
               (t.status === 'armed' || t.status === 'blocked')
@@ -698,6 +966,7 @@ useMarketStore.subscribe(
     const { triggers, updateTriggerStatus } = automationStore;
     
     triggers.forEach(trigger => {
+      if (trigger.serverManaged) return;
       if (trigger.status === 'armed' && confidence.level !== 'live' && !(confidence.level === 'degraded' && trigger.allowDegraded)) {
         updateTriggerStatus(trigger.id, 'blocked', `Data confidence: ${confidence.level}`);
       } else if (trigger.status === 'blocked' && (confidence.level === 'live' || (confidence.level === 'degraded' && trigger.allowDegraded))) {
@@ -726,22 +995,35 @@ useMarketStore.subscribe(
 // Subscription to positions to cancel TP/SL when position is closed
 useTradingStore.subscribe(
   (state) => state.positions,
-  (positions) => {
+  (positions, prevPositions) => {
+    if (!useAuthStore.getState().isAuthenticated) return;
     const automationStore = useAutomationStore.getState();
     const { triggers, updateTriggerStatus } = automationStore;
-    
+
+    const getPos = (source: any, sym: string) => {
+      if (source instanceof Map) return source.get(sym);
+      if (typeof source === 'object' && source !== null) return source[sym];
+      return undefined;
+    };
+
     triggers.forEach(trigger => {
       if ((trigger.type === 'takeProfit' || trigger.type === 'stopLoss') && trigger.status === 'armed') {
-        let position = undefined;
-        if (positions instanceof Map) {
-          position = positions.get(trigger.symbol);
-        } else if (typeof positions === 'object' && positions !== null) {
-          position = (positions as any)[trigger.symbol];
+        const position = getPos(positions, trigger.symbol);
+        const isClosed = !position || new Decimal(position.quantity).lte(0);
+        if (!isClosed) return;
+
+        if (trigger.serverManaged) {
+          // Only cancel a server-managed TP/SL if the position genuinely
+          // transitioned from open -> closed in this session (avoid wiping
+          // triggers while portfolio is still hydrating or on empty boot).
+          const prevPos = getPos(prevPositions, trigger.symbol);
+          if (!prevPos || new Decimal(prevPos.quantity).lte(0)) return;
+          updateTriggerStatus(trigger.id, 'cancelled', 'Position closed');
+          void syncPatchTriggerStatus(trigger.id, 'cancelled');
+          return;
         }
 
-        if (!position || new Decimal(position.quantity).lte(0)) {
-          updateTriggerStatus(trigger.id, 'cancelled', 'Position closed');
-        }
+        updateTriggerStatus(trigger.id, 'cancelled', 'Position closed');
       }
     });
   }

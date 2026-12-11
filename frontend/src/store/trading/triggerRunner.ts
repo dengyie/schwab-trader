@@ -52,7 +52,7 @@ export function hasLiveRiskOrders(): boolean {
   // automationStore triggers（其 armed/blocked 状态在下方统计）。
   const automation = useAutomationStore.getState();
   return automation.triggers.some(
-    (t) => t.status === 'armed' || t.status === 'blocked'
+    (t) => !t.serverManaged && (t.status === 'armed' || t.status === 'blocked')
   );
 }
 

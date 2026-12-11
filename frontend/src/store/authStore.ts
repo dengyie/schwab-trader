@@ -90,6 +90,7 @@ export const useAuthStore = create<AuthState>()(
         // must re-arm the automation engine explicitly.
         void import('./automationStore').then(({ useAutomationStore }) => {
           useAutomationStore.getState().startEngine();
+          void useAutomationStore.getState().fetchTriggers();
         });
         return { success: true };
       },
@@ -155,6 +156,10 @@ export const useAuthStore = create<AuthState>()(
           if (!live) {
             // probeSession's 401 already fired the unauthorized event.
             set({ isAuthenticated: false });
+          } else {
+            void import('./automationStore').then(({ useAutomationStore }) => {
+              void useAutomationStore.getState().fetchTriggers();
+            });
           }
         }
       },

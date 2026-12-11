@@ -32,7 +32,8 @@ const MIN_WITHDRAW_FEE = 1; // minimum flat fee, in the withdrawn asset
 // const WITHDRAW_PROCESS_MAX_MS = 15000;
 
 const SUPPORTED_ASSETS = [
-  'USD', 'USDT', 'SPY', 'QQQ', 'AAPL', 'MSFT', 'NVDA', 'TSLA', 'AMD', 'AMZN', 'GOOGL', 'META', 'IWM', 'COIN', 'PLTR', 'NFLX',
+  'USD', 'USDT', 'BTC', 'ETH', 'SOL',
+  'SPY', 'QQQ', 'AAPL', 'MSFT', 'NVDA', 'TSLA', 'AMD', 'AMZN', 'GOOGL', 'META', 'IWM', 'COIN', 'PLTR', 'NFLX',
 ];
 
 // Balances start empty: the broker snapshot (/api/portfolio + WS) is the only

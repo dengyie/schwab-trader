@@ -107,7 +107,7 @@ export function App() {
         <Route path="/trade" element={<PrivateRoute><TradePage /></PrivateRoute>} />
         <Route path="/markets" element={<PrivateRoute><MarketsPage /></PrivateRoute>} />
         <Route path="/wallet" element={<PrivateRoute><WalletPage /></PrivateRoute>} />
-        <Route path="/assets" element={<PrivateRoute><AssetDetailPage /></PrivateRoute>} />
+        <Route path="/assets" element={<Navigate to="/overview" replace />} />
         <Route path="/orders" element={<PrivateRoute><OrdersPage /></PrivateRoute>} />
         <Route path="/settings" element={<PrivateRoute><SettingsPage /></PrivateRoute>} />
         <Route path="/" element={<Navigate to="/overview" replace />} />

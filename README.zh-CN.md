@@ -3,23 +3,23 @@
 
 # Schwab Trader Hub
 
-**生产就绪级美股虚拟操盘中枢、实时行情推流与量化/AI 模型特征工程网关**
+**多市场虚拟与纸面交易终端（美股 · 港股 · 日股 · A 股 · 24/7 加密货币）、实时行情中枢与量化 AI 特征网关**
 
 [![License](https://img.shields.io/badge/license-MIT-green.svg?style=flat-square)](LICENSE)
 [![Python Version](https://img.shields.io/badge/Python-3.11+-3776AB.svg?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![Frontend](https://img.shields.io/badge/Frontend-React_18_%7C_TypeScript_%7C_Vite-61DAFB.svg?style=flat-square&logo=react&logoColor=white)](frontend/)
 [![Charts](https://img.shields.io/badge/Charts-TradingView_Lightweight_Charts-blue.svg?style=flat-square)](https://tradingview.github.io/lightweight-charts/)
-[![Architecture](https://img.shields.io/badge/Architecture-Full--Duplex_WebSocket_%7C_Virtual_Ledger-orange.svg?style=flat-square)](backend/)
-[![Tests](https://img.shields.io/badge/tests-504%20passed-brightgreen.svg?style=flat-square)]()
+[![Architecture](https://img.shields.io/badge/Architecture-Full--Duplex_WebSocket_%7C_Multi--Market_Router-orange.svg?style=flat-square)](docs/DEVELOPMENT.md)
+[![Dev Guide](https://img.shields.io/badge/Docs-DEVELOPMENT.md-blueviolet.svg?style=flat-square)](docs/DEVELOPMENT.md)
 
-[English](./README.md) · [简体中文](./README.zh-CN.md) · [核心特性](#核心特性) · [系统架构](#系统架构全景) · [快速上手](#快速上手) · [操盘与量化](#虚拟操盘与量化模型接入) · [测试套件](#质量保证与自动化测试)
+[English](./README.md) · [简体中文](./README.zh-CN.md) · [开发文档](./docs/DEVELOPMENT.md) · [核心特性](#核心特性) · [系统架构](#系统架构全景) · [快速上手](#快速上手) · [操盘与量化](#虚拟操盘与量化模型接入) · [测试套件](#质量保证与自动化测试)
 
 <br>
 
 <p align="center">
-  <b>彻底告别实盘资金试错风险、券商接口频控封锁以及量化策略回测与前端展示割裂的痛点。</b><br>
-  严格基于 FastAPI 异步网关、全双工 WebSocket 推流与 TradingView 毫秒级轻量级图表构建，直连嘉信证券与 Alpaca 协议标准。<br>
-  提供真实滑点与加权持仓成本虚拟撮合、限价单与止损单状态机、Pandas/Polars 兼容时序特征矩阵导出，以及面向大语言模型 Agent 的结构化上下文接口。
+  <b>统一覆盖美股（US）、港股（HK）、日股（JP）、A 股（CN）与 24/7 现货加密货币（CRYPTO）的纸面与虚拟交易中枢。</b><br>
+  基于 FastAPI 异步 WebSocket（25 FPS 节流合并）、TradingView Lightweight Charts 深史游标分页、Web Worker 盘口引擎与 `MarketRouterBroker`（Alpaca Paper + 多币种虚拟撮合账本）构建。<br>
+  提供全球市场大盘与收益总览页、Coinbase Exchange L2 深度与成交流、Yahoo/DefeatBeta 历史日线兜底及面向 LLM Agent 的结构化上下文接口。
 </p>
 
 </div>
@@ -49,9 +49,12 @@
 | **真实撮合记账引擎**| 资产与购买力严密管控 | 内置本地虚拟撮合引擎，按当前 Ask 买入、Bid 卖出，支持市价单、限价单与止损单；严密拦截购买力不足等越界指令。 |
 | **AI 模型特征上下文**| LLM Tool-Calling 就绪 | 专设 `/api/market/model-context` 端点，一键导出包含实时报价、技术指标（RSI/SMA）与持仓状态的标准 JSON 上下文。 |
 | **时序矩阵导出适配**| 量化数据管道标准化 | 提供 `ModelFeatureExporter`，将行情流与 Bar 序列直接转换为标准的 Pandas / Polars DataFrame 特征矩阵。 |
-| **多源市场数据适配**| 嘉信/Alpaca/Yahoo | 抽象解耦的底层适配层，支持接入 Charles Schwab 实时 Streamer、Alpaca 行情馈送与 Yahoo Finance 历史数据。 |
-| **高可信实盘抽象层**| 策略无损切换实盘 | 严格抽象 `BaseBroker` 统一交易契约，策略在 `VirtualBroker` 验证成熟后，配置 API 密钥即可无缝切入实盘下单。 |
-| **全栈双端离线自测**| 247 项严密回归测试 | 包含 169 项后端单元/集成测试与 78 项前端 Vitest 隔离测试，覆盖撮合算法、网络脱敏与状态机。 |
+| **五大市场统一规则** | US · HK · JP · CN · CRYPTO | `markets.py` 与前端 `marketsStore.ts` 对齐最小跳动阶梯、整手股数、`T+0`/`T+1`、A 股涨跌停与加密 8 位小数下单。 |
+| **深史 K 线与分层缓存**| 游标分页 + 磁盘防抖 | 结合 `BarCache`（历史段 disk-only）、Yahoo v8（59 天上限）、Alpaca IEX 档案补全（2016+）与 DuckDB DefeatBeta 日线兜底。 |
+| **加密货币与全球总览** | Coinbase L2 + K 线 + 宏观 | `CryptoFeedService` 提供 Coinbase 20 档深度、逐笔成交与原生 `/candles` K 线（Yahoo 兜底）；总览页展示 12 大全球基准指数、CoinGecko 市值榜与恐慌贪婪指数。 |
+| **服务端持久化触发器** | 离线不中断的条件/止盈止损 | 新增 `TriggerService`（持久化 `triggers.json`）在后端协程直接订阅报价评估并执行条件单与 OCO TP/SL，通过 WS `TRIGGER_FIRED` 实时同步前端。 |
+| **统一经纪路由层** | 多引擎合并账户视图 | `MarketRouterBroker` 将美股路由至 `AlpacaPaperBroker`，港/日/A/加密由 `VirtualMatchingEngine` + `FxService` 结算并合并净值曲线。 |
+| **全栈开发文档与测试** | 详见 [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md) | 覆盖后端 `pytest` 与前端 TypeScript + Vitest 回归套件，包含最新代码审查结论与迭代路线图。 |
 
 ---
 
@@ -119,7 +122,8 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 
-# 启动 FastAPI 服务网关 (监听 127.0.0.1:8000)
+# 配置本地离线模拟模式环境变量并启动 FastAPI 服务网关 (监听 127.0.0.1:8000)
+export MARKET_DATA_PROVIDER=simulation BROKER_PROVIDER=virtual ADMIN_TOKEN=local-dev-token
 uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
@@ -195,15 +199,17 @@ npm run dev
 项目全栈配备覆盖边界场景、高并发数据推送与资产撮合的自动化测试：
 
 ```bash
-# 1. 运行后端测试套件 (169 项通过)
+# 1. 运行后端测试套件（离线模拟盘环境变量，与 CI 一致）
 cd backend
-source .venv/bin/activate
-pytest -v
+MARKET_DATA_PROVIDER=simulation BROKER_PROVIDER=virtual FX_ENABLED=0 INTL_MARKET_DATA=0 STATE_DIR=off \
+  .venv/bin/python -m pytest -q
 
-# 2. 运行前端 Vitest 测试套件 (78 项通过)
+# 2. 运行前端类型检查与 Vitest 测试套件
 cd ../frontend
-npm test
+npx tsc --noEmit && npm test -- --run
 ```
+
+> 完整的系统架构图、五大市场域名契约、REST/WS 协议、CI/CD 运维拓扑与当前代码审查路线图请见 **[docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md)**。
 
 测试范围全面覆盖：
 - 资产记账与加权持仓成本算法（买入、减仓、平仓、盈亏结算）；
@@ -219,7 +225,7 @@ npm test
 欢迎提交 Issue 与 Pull Request！在提交代码变更前，请确保全量测试套件执行通过：
 
 ```bash
-cd backend && pytest && cd ../frontend && npm test
+cd backend && MARKET_DATA_PROVIDER=simulation BROKER_PROVIDER=virtual FX_ENABLED=0 INTL_MARKET_DATA=0 STATE_DIR=off .venv/bin/python -m pytest -q && cd ../frontend && npx tsc --noEmit && npm test -- --run
 ```
 
 本项目采用 [MIT License](LICENSE) 开源协议。

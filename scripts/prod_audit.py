@@ -1,5 +1,5 @@
 """Production contract audit — run from the VPS (or any host with the prod token):
-  ssh google-vps-next "sudo -n /opt/schwab-trader/backend/.venv/bin/python -" < scripts/prod_audit.py
+  ssh aws-oregon "sudo -n /opt/schwab-trader/backend/.venv/bin/python -" < scripts/prod_audit.py
 
 Covers every live contract of the trading hub: health/observability fields,
 auth gates, true-monthly/stamps, segment paging + 304, fresh-window cache
@@ -39,14 +39,19 @@ h = json.loads(body)
 check("health.status=ok", h.get("status")=="ok")
 check("us stream connected", h["feeds"]["us"].get("state")=="connected")
 check("intl feed running", h["feeds"]["intl"].get("running") is True)
+check("crypto feed running", h["feeds"].get("crypto", {}).get("running") is True)
 check("rate_limit counter exposed", "rate_limit" in h["feeds"]["intl"])
 check("daily_fallback exposed", "daily_fallback" in h["feeds"]["us"])
 
-# ---- 2. auth gates ----
+# ---- 2. auth gates & triggers ----
 st,_,_ = get(BASE + "/portfolio")
 check("portfolio anon=401", st==401, "got %s" % st)
 st,_,_ = get(BASE + "/orders", token="wrong-token")
 check("orders bad-token=401", st==401, "got %s" % st)
+st,_,_ = get(BASE + "/triggers")
+check("triggers anon=401", st==401, "got %s" % st)
+st,_,tbody = get(BASE + "/triggers", token=TOK)
+check("triggers authed=200 list", st==200 and isinstance(json.loads(tbody), list), "got %s" % st)
 st,_,body = get(BASE + "/portfolio", token=TOK)
 p = json.loads(body)
 check("portfolio authed=200", st==200, "got %s" % st)
@@ -78,9 +83,39 @@ open_stamp = datetime.datetime.fromtimestamp(ko1d[-1]["time"], datetime.timezone
 check("KO 1d stamp session-open", open_stamp in ("13:30","14:30"), open_stamp)
 check("KO 1d ~5y window", 1200 <= len(ko1d) <= 1300, "%d" % len(ko1d))
 
-# ---- 4. intl route unaffected ----
+# ---- 4. intl & crypto markets contracts ----
 st, hk1mo = bars("0700.HK","1mo")
 check("0700.HK 1mo intl route works", st==200 and len(hk1mo)>100, "%d bars" % len(hk1mo))
+st_mk, _, mk_body = get(BASE + "/markets", token=TOK)
+mk_data = json.loads(mk_body) if st_mk == 200 else {}
+mk_codes = [m.get("code") for m in (mk_data.get("markets") or [])]
+check("markets includes 5 markets w/ CRYPTO", st_mk == 200 and "CRYPTO" in mk_codes, "%s" % mk_codes)
+
+st_idx, _, idx_body = get(BASE + "/market/indices", token=TOK)
+idx_data = json.loads(idx_body) if st_idx == 200 else {}
+check(
+    "indices includes global + CRYPTO clocks",
+    st_idx == 200 and isinstance(idx_data.get("indices"), list) and "CRYPTO" in (idx_data.get("clocks") or {}),
+    "status=%s" % st_idx,
+)
+st_ldr, _, ldr_body = get(BASE + "/market/crypto/leaders", token=TOK)
+ldr_data = json.loads(ldr_body) if st_ldr == 200 else {}
+check(
+    "crypto leaders 200",
+    st_ldr == 200 and isinstance(ldr_data.get("leaders"), list),
+    "status=%s" % st_ldr,
+)
+st_dep, _, dep_body = get(BASE + "/market/depth?symbol=BTC-USD", token=TOK)
+dep_data = json.loads(dep_body) if st_dep == 200 else {}
+check(
+    "BTC-USD depth populated",
+    st_dep == 200 and len(dep_data.get("bids") or []) > 0 and len(dep_data.get("asks") or []) > 0,
+    "status=%s" % st_dep,
+)
+st_trd, _, trd_body = get(BASE + "/market/trades?symbol=BTC-USD", token=TOK)
+check("BTC-USD trades 200 list", st_trd == 200 and isinstance(json.loads(trd_body), list), "status=%s" % st_trd)
+st_cb, btc15m = bars("BTC-USD", "15m")
+check("BTC-USD 15m Coinbase/Yahoo bars", st_cb == 200 and len(btc15m) >= 50, "%d bars" % len(btc15m))
 
 # ---- 5. segment contract ----
 cursor = int(time.time()) - 86400*7
@@ -171,3 +206,4 @@ for name, ok, detail in results:
     print(("PASS " if ok else "FAIL ") + name + (("  | " + detail) if (detail and not ok) else ""))
 print("")
 print("=== %d/%d passed ===" % (len(results)-len(fails), len(results)))
+sys.exit(1 if fails else 0)

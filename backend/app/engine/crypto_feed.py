@@ -53,6 +53,15 @@ class CryptoFeedService:
     ON_DEMAND_TTL = 180.0
     DEPTH_LEVELS = 20
     MAX_RECENT_TRADES = 30
+    COINBASE_MAX_CANDLES = 300
+    COINBASE_GRANULARITIES: Dict[str, int] = {
+        "1m": 60,
+        "5m": 300,
+        "15m": 900,
+        "1h": 3600,
+        "4h": 3600,
+        "1d": 86400,
+    }
 
     def __init__(
         self,
@@ -566,7 +575,119 @@ class CryptoFeedService:
             self._live_bars[symbol] = bar
         notify_listeners(self.bar_listeners, "crypto-bar", symbol, bar)
 
-    # -- bars (shared BarCache + Yahoo history) ----------------------------
+    # -- bars (Coinbase Exchange native candles -> shared BarCache, Yahoo fallback) --
+    def _fetch_coinbase_candles(
+        self,
+        symbol: str,
+        timeframe: str,
+        *,
+        start_ts: Optional[int] = None,
+        end_ts: Optional[int] = None,
+        target_bars: int = 300,
+    ) -> List[Bar]:
+        """Fetch OHLCV candles from Coinbase Exchange with bounded multi-page walk.
+
+        Falls back cleanly to ``[]`` for unsupported pairs (404), non-native
+        coarse buckets (``1wk`` / ``1mo``), or transient errors so callers can
+        fall back to Yahoo Finance transparently.
+        """
+        tf = timeframe.lower()
+        step = self.COINBASE_GRANULARITIES.get(tf)
+        if step is None or not self._enabled or self._is_coinbase_unsupported(symbol):
+            return []
+
+        cb_id = self._coinbase_product(symbol)
+        client = self._get_client()
+        cursor_end = int(end_ts) if end_ts is not None else int(time.time())
+        needed_raw = target_bars * 4 if tf == "4h" else target_bars
+        max_pages = max(1, min(7, (needed_raw + self.COINBASE_MAX_CANDLES - 1) // self.COINBASE_MAX_CANDLES))
+        floor_ts = int(start_ts) if start_ts is not None else max(
+            0, cursor_end - step * self.COINBASE_MAX_CANDLES * max_pages
+        )
+
+        by_time: Dict[int, Bar] = {}
+        pages_left = max_pages
+        while pages_left > 0 and cursor_end > floor_ts:
+            pages_left -= 1
+            win_start = max(floor_ts, cursor_end - step * self.COINBASE_MAX_CANDLES)
+            start_iso = datetime.fromtimestamp(win_start, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            end_iso = datetime.fromtimestamp(cursor_end, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            try:
+                resp = client.get(
+                    f"{self.COINBASE_BASE}/products/{cb_id}/candles",
+                    params={
+                        "granularity": str(step),
+                        "start": start_iso,
+                        "end": end_iso,
+                    },
+                )
+            except Exception as exc:
+                logger.warning("Coinbase candles request failed for %s (%s): %s", symbol, tf, exc)
+                break
+
+            if resp.status_code == 404:
+                with self._lock:
+                    self._coinbase_unsupported_at[symbol] = time.time()
+                return []
+            if resp.status_code == 429:
+                with self._lock:
+                    self._backoff_until = max(self._backoff_until, time.time() + 10.0)
+                break
+            if resp.status_code != 200:
+                break
+
+            rows = resp.json() or []
+            if not isinstance(rows, list) or not rows:
+                break
+
+            oldest_seen = cursor_end
+            for row in rows:
+                if not isinstance(row, (list, tuple)) or len(row) < 6:
+                    continue
+                try:
+                    t_sec = int(row[0])
+                    low_p = float(row[1])
+                    high_p = float(row[2])
+                    open_p = float(row[3])
+                    close_p = float(row[4])
+                    vol = float(row[5])
+                except (TypeError, ValueError):
+                    continue
+                if t_sec <= 0 or close_p <= 0:
+                    continue
+                if end_ts is not None and t_sec >= end_ts:
+                    continue
+                prec = YahooFinanceAdapter._bar_decimals(close_p)
+                by_time[t_sec] = Bar(
+                    time=t_sec,
+                    open=round(open_p, prec),
+                    high=round(high_p, prec),
+                    low=round(low_p, prec),
+                    close=round(close_p, prec),
+                    volume=round(max(vol, 0.0), 6),
+                )
+                if t_sec < oldest_seen:
+                    oldest_seen = t_sec
+
+            if oldest_seen <= floor_ts or len(rows) < self.COINBASE_MAX_CANDLES // 2:
+                break
+            cursor_end = oldest_seen - 1
+
+        if not by_time:
+            return []
+
+        bars = [by_time[t] for t in sorted(by_time)]
+        if tf == "4h":
+            bars = YahooFinanceAdapter._aggregate_bars(
+                bars,
+                bucket_seconds=14400,
+                tz=ZoneInfo("UTC"),
+                session_open_seconds=0,
+            )
+            if end_ts is not None:
+                bars = [b for b in bars if b.time < end_ts]
+        return bars[-target_bars:] if len(bars) > target_bars else bars
+
     def _refresh_pool_executor(self) -> Optional[ThreadPoolExecutor]:
         with self._refresh_pool_lock:
             if self._stopped:
@@ -582,10 +703,13 @@ class CryptoFeedService:
             ref = resolve_symbol(symbol)
             if ref is None:
                 return None
-            tz = ZoneInfo(ref.market.timezone)
-            bars = YahooFinanceAdapter.fetch_bars(ref.symbol, timeframe=timeframe, tz=tz)
+            tf = timeframe.lower()
+            bars = self._fetch_coinbase_candles(ref.symbol, tf, target_bars=600)
+            if not bars:
+                tz = ZoneInfo(ref.market.timezone)
+                bars = YahooFinanceAdapter.fetch_bars(ref.symbol, timeframe=tf, tz=tz)
             if bars:
-                self._bar_cache.put(ref.symbol, timeframe, bars)
+                self._bar_cache.put(ref.symbol, tf, bars)
                 return bars
             return None
         except Exception as exc:
@@ -662,15 +786,23 @@ class CryptoFeedService:
                 return entry.bars, entry.fetched_at, len(entry.bars) >= page_size
             return [], 0.0, False
         try:
-            tz = ZoneInfo(ref.market.timezone)
-            span_days = TIMEFRAME_SPAN_DAYS.get(tf)
-            oldest_allowed = int(time.time()) - span_days * 86400 if span_days else 0
-            period1 = max(0, before - HIST_PAGE_SPAN_SECONDS)
-            if oldest_allowed and period1 < oldest_allowed:
-                period1 = oldest_allowed
-            bars = YahooFinanceAdapter.fetch_bars(
-                ref.symbol, timeframe=tf, tz=tz, period1=period1, period2=before
+            bars = self._fetch_coinbase_candles(
+                ref.symbol,
+                tf,
+                start_ts=0,
+                end_ts=before,
+                target_bars=page_size,
             )
+            if not bars:
+                tz = ZoneInfo(ref.market.timezone)
+                span_days = TIMEFRAME_SPAN_DAYS.get(tf)
+                oldest_allowed = int(time.time()) - span_days * 86400 if span_days else 0
+                period1 = max(0, before - HIST_PAGE_SPAN_SECONDS)
+                if oldest_allowed and period1 < oldest_allowed:
+                    period1 = oldest_allowed
+                bars = YahooFinanceAdapter.fetch_bars(
+                    ref.symbol, timeframe=tf, tz=tz, period1=period1, period2=before
+                )
             bars = [b for b in bars if b.time < before]
             if len(bars) > page_size:
                 bars = bars[-page_size:]

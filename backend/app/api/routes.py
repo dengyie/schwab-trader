@@ -48,6 +48,24 @@ HEALTH_BUDGET = 2.0
 HEALTH_ERROR_CLIP = 120
 
 
+def _quote_is_stale(quote: Any, market_def: Any) -> bool:
+    """Compute staleness identically for cold and cached ticker rows.
+
+    Explicit ``is_stale=True`` wins; otherwise evaluate live freshness against
+    the print's timestamp so undecorated quotes cannot emit ``False`` on cold
+    build and flip to ``True`` on the cached overlay 5ms later during open
+    market hours (breaking ETag 304).
+    """
+    if quote is None:
+        return False
+    if getattr(quote, "is_stale", None) is True:
+        return True
+    ts = getattr(quote, "timestamp", None)
+    if ts is None:
+        return False
+    return bool(freshness_updates(ts, market_def).get("is_stale"))
+
+
 def _tickers_response(
     response: Response, market: str, rows: List[Dict[str, Any]], if_none_match: Optional[str]
 ) -> Any:
@@ -136,6 +154,42 @@ class OrderRequest(BaseModel):
 
 class ResetRequest(BaseModel):
     initial_capital: float = 100000.0
+
+
+class TriggerCreateRequest(BaseModel):
+    id: Optional[str] = None
+    symbol: str
+    market: Optional[str] = None
+    trigger_type: str = "conditional"
+    price_source: str = "last"
+    operator: str
+    threshold: float
+    side: OrderSide
+    order_type: OrderType = OrderType.MARKET
+    limit_price: Optional[float] = None
+    quantity_mode: str = "fixed"
+    quantity_value: float
+    time_in_force: Optional[str] = "GTC"
+    linked_trigger_id: Optional[str] = None
+
+    @field_validator("side", mode="before")
+    @classmethod
+    def normalize_side(cls, v):
+        return v.upper() if isinstance(v, str) else v
+
+    @field_validator("order_type", mode="before")
+    @classmethod
+    def normalize_order_type(cls, v):
+        if isinstance(v, str):
+            u = v.upper()
+            if "LIMIT" in u:
+                return OrderType.LIMIT
+            return OrderType.MARKET
+        return v
+
+
+class TriggerStatusUpdateRequest(BaseModel):
+    status: str
 
 
 def _normalize_symbol(symbol: str, market: Optional[str] = None) -> str:
@@ -258,7 +312,7 @@ def _position_payload(pos: Position, fx_rates: Dict[str, float]) -> Dict[str, An
     }
 
 
-def create_api_router(broker: BaseBroker, feed: Any) -> APIRouter:
+def create_api_router(broker: BaseBroker, feed: Any, trigger_service: Any = None) -> APIRouter:
     actual_feed = feed
 
     router = APIRouter(prefix="/api")
@@ -601,9 +655,9 @@ def create_api_router(broker: BaseBroker, feed: Any) -> APIRouter:
                     else int(item.get("lastUpdated") or 0)
                 )
                 copy_item["isStale"] = (
-                    bool(freshness_updates(q.timestamp, market_def).get("is_stale"))
+                    _quote_is_stale(q, market_def)
                     if q is not None
-                    else False
+                    else bool(item.get("isStale"))
                 )
                 fresh.append(copy_item)
             return _tickers_response(response, code, fresh, if_none_match)
@@ -687,7 +741,7 @@ def create_api_router(broker: BaseBroker, feed: Any) -> APIRouter:
                     if quote is not None
                     else (int(bars[-1].time * 1000) if bars else now_ts)
                 ),
-                "isStale": bool(quote.is_stale) if quote is not None else False,
+                "isStale": _quote_is_stale(quote, market_def),
             })
 
         with _tickers_lock:
@@ -830,6 +884,11 @@ def create_api_router(broker: BaseBroker, feed: Any) -> APIRouter:
             # surface the failure instead of a false 200 "reset" (2026-11-23
             # second review P3-3).
             raise HTTPException(status_code=502, detail=f"Reset failed: {exc}")
+        if trigger_service is not None:
+            try:
+                trigger_service.clear_all()
+            except Exception:
+                pass
         return {
             "status": "reset",
             "initial_capital": req.initial_capital,
@@ -962,5 +1021,60 @@ def create_api_router(broker: BaseBroker, feed: Any) -> APIRouter:
         if not order:
             raise HTTPException(status_code=404, detail="Order not found")
         return order.model_dump(mode="json")
+
+    # Server-Side Persistent Triggers Endpoints --------------------------
+    @router.get("/triggers", dependencies=[Depends(require_auth)])
+    def list_triggers() -> List[Dict[str, Any]]:
+        if trigger_service is None:
+            return []
+        return [t.model_dump(mode="json") for t in trigger_service.list_triggers()]
+
+    @router.post("/triggers", dependencies=[Depends(require_auth)])
+    def create_trigger(req: TriggerCreateRequest) -> Dict[str, Any]:
+        if trigger_service is None:
+            raise HTTPException(status_code=503, detail="Trigger service unavailable")
+        sym = _normalize_symbol(req.symbol, req.market)
+        try:
+            trg = trigger_service.create_trigger(
+                trigger_id=req.id,
+                symbol=sym,
+                trigger_type=req.trigger_type,
+                price_source=req.price_source.lower() if req.price_source else "last",
+                operator=req.operator.lower(),
+                threshold=req.threshold,
+                side=req.side,
+                order_type=req.order_type,
+                limit_price=req.limit_price,
+                quantity_mode=req.quantity_mode.lower(),
+                quantity_value=req.quantity_value,
+                time_in_force=req.time_in_force or "GTC",
+                linked_trigger_id=req.linked_trigger_id,
+            )
+            if market_of(sym).code != "US" and hasattr(actual_feed, "activate"):
+                actual_feed.activate(sym)
+            return trg.model_dump(mode="json")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @router.patch("/triggers/{trigger_id}", dependencies=[Depends(require_auth)])
+    def update_trigger_status(trigger_id: str, req: TriggerStatusUpdateRequest) -> Dict[str, Any]:
+        if trigger_service is None:
+            raise HTTPException(status_code=503, detail="Trigger service unavailable")
+        try:
+            trg = trigger_service.update_status(trigger_id, req.status.lower())
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if trg is None:
+            raise HTTPException(status_code=404, detail="Trigger not found")
+        return trg.model_dump(mode="json")
+
+    @router.delete("/triggers/{trigger_id}", dependencies=[Depends(require_auth)])
+    def delete_trigger(trigger_id: str) -> Dict[str, Any]:
+        if trigger_service is None:
+            raise HTTPException(status_code=503, detail="Trigger service unavailable")
+        trg = trigger_service.delete_trigger(trigger_id)
+        if trg is None:
+            raise HTTPException(status_code=404, detail="Trigger not found")
+        return trg.model_dump(mode="json")
 
     return router

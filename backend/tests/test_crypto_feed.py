@@ -245,3 +245,37 @@ def test_ensure_daily_stats_accepts_more_than_8_symbols_and_caches_404():
     assert feed.get_daily_stats("COIN8-USD")["day_high"] == 12.0
     assert feed._is_coinbase_unsupported("COIN9-USD") is True
 
+
+def test_crypto_feed_native_coinbase_candles_and_yahoo_fallback(monkeypatch):
+    from app.models.trading import Bar
+
+    feed = CryptoFeedService(symbols=["BTC-USD", "TON-USD"], enabled=True)
+    # Coinbase /candles format: [time, low, high, open, close, volume] (newest-first)
+    candles_client = _FakeClient({
+        "/products/BTC-USD/candles": _FakeResp(200, [
+            [1760004000, 91000.0, 92000.0, 91500.0, 91800.0, 12.5],
+            [1760000400, 90000.0, 91600.0, 90100.0, 91500.0, 9.2],
+        ]),
+    })
+    feed._get_client = lambda: candles_client  # type: ignore[method-assign]
+
+    yahoo_called = []
+    monkeypatch.setattr(
+        "app.adapters.yahoo_adapter.YahooFinanceAdapter.fetch_bars",
+        lambda sym, timeframe="15m", tz=None, period1=None, period2=None: (
+            yahoo_called.append((sym, timeframe)) or [Bar(time=1760000000, open=5.0, high=5.5, low=4.9, close=5.2, volume=100.0)]
+        ),
+    )
+
+    btc_bars = feed.get_bars("BTC-USD", timeframe="1h")
+    assert len(btc_bars) == 2
+    assert btc_bars[0].time < btc_bars[1].time
+    assert btc_bars[1].close == 91800.0
+    assert yahoo_called == []
+
+    # Unsupported pair on Coinbase falls back cleanly to Yahoo Finance candles.
+    ton_bars = feed.get_bars("TON-USD", timeframe="1h")
+    assert len(ton_bars) == 1 and ton_bars[0].close == 5.2
+    assert yahoo_called == [("TON-USD", "1h")]
+    assert feed._is_coinbase_unsupported("TON-USD") is True
+

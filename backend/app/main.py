@@ -31,6 +31,7 @@ from app.engine.yahoo_feed import YahooQuoteFeed
 from app.engine.crypto_feed import CryptoFeedService
 from app.engine.multi_market_feed import MultiMarketFeed
 from app.engine.market_router import MarketRouterBroker
+from app.engine.trigger_service import TriggerService
 from app.api.websocket_manager import WebSocketManager
 from app.api.routes import create_api_router
 
@@ -167,6 +168,9 @@ else:
 # One account view across Alpaca (US) and the multi-market virtual engine.
 broker: BaseBroker = MarketRouterBroker(us_broker, virtual_engine)
 
+trigger_store = JsonStateStore(state_dir, filename="triggers.json") if state_dir else None
+trigger_service = TriggerService(broker=broker, feed=feed, state_store=trigger_store)
+
 ws_manager = WebSocketManager()
 
 # Chart prewarming is only useful while somebody is actually looking at a
@@ -185,18 +189,22 @@ _main_loop: asyncio.AbstractEventLoop | None = None
 def _schedule_coro(coro) -> None:
     loop = _main_loop
     if loop is not None and loop.is_running():
-        asyncio.run_coroutine_threadsafe(coro, loop)
+        try:
+            asyncio.run_coroutine_threadsafe(coro, loop)
+            return
+        except RuntimeError:
+            pass
+    # Prevent unawaited-coroutine RuntimeWarning during shutdown or sync unit tests.
+    close = getattr(coro, "close", None)
+    if callable(close):
+        close()
 
 
 def on_feed_quote(quote: Quote) -> None:
-    # Feed quote into execution broker & mark-to-market. The feed hands the
-    # raw venue quote over (decoration moved off the tick path); the matching
-    # engine reads last/bid/ask, which are raw fields.
+    # Feed quote into execution broker & mark-to-market, then evaluate server-side
+    # persistent triggers (independent of open browser tabs).
     broker.on_quote(quote)
-    # Nobody subscribed (or only unauthenticated sockets): skip serialising and
-    # scheduling a broadcast that would be dropped anyway. The display
-    # decoration (consolidated day stats + freshness) lives behind the same
-    # gate: with zero clients it was pure waste on every accepted tick.
+    trigger_service.on_quote(quote)
     if not ws_manager.has_subscribers():
         return
     decorated = feed.decorate_quote(quote) or quote
@@ -251,12 +259,24 @@ def on_order_fill(trade: Trade, order: Order) -> None:
     _schedule_coro(_broadcast_order_filled(trade, order))
 
 
+def on_trigger_fired(trigger, order: Order | None) -> None:
+    if not ws_manager.has_subscribers():
+        return
+    payload = {
+        "type": "TRIGGER_FIRED",
+        "data": trigger.model_dump(mode="json"),
+        "order": order.model_dump(mode="json") if order is not None else None,
+    }
+    _schedule_coro(ws_manager.broadcast(payload))
+
+
 # Register callbacks
 feed.subscribe_quote(on_feed_quote)
 feed.subscribe_bar(on_feed_bar)
 feed.subscribe_trade(on_feed_trade)
 feed.subscribe_depth(on_feed_depth)
 broker.register_fill_listener(on_order_fill)
+trigger_service.register_fire_listener(on_trigger_fired)
 
 
 @asynccontextmanager
@@ -308,7 +328,8 @@ async def lifespan(app: FastAPI):
         while True:
             try:
                 await asyncio.sleep(60)
-                for sym in virtual_engine.resting_order_symbols():
+                active_needed = set(virtual_engine.resting_order_symbols()) | set(trigger_service.armed_symbols())
+                for sym in active_needed:
                     if market_of(sym).code != "US":
                         feed.activate(sym)
             except asyncio.CancelledError:
@@ -355,7 +376,7 @@ app.add_middleware(
 )
 
 # Mount REST API
-app.include_router(create_api_router(broker, feed))
+app.include_router(create_api_router(broker, feed, trigger_service=trigger_service))
 
 
 WS_AUTH_TIMEOUT_SEC = 5.0
@@ -389,7 +410,7 @@ def _release_feed_symbols(symbols) -> None:
     """
     if not symbols:
         return
-    resting = set(virtual_engine.resting_order_symbols())
+    resting = set(virtual_engine.resting_order_symbols()) | set(trigger_service.armed_symbols())
     for sym in symbols:
         if sym in resting:
             continue

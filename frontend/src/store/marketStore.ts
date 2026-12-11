@@ -418,6 +418,17 @@ export const useMarketStore = create<MarketState>()(
                   // the feed does not stay "open" until the next manual sync.
                   void useTradingStore.getState().fetchOrders();
                   void useWalletStore.getState().fetchPortfolio();
+                } else if (backendMsg.type === 'TRIGGER_FIRED') {
+                  if (backendMsg.data) {
+                    void import('./automationStore').then(({ useAutomationStore }) => {
+                      useAutomationStore
+                        .getState()
+                        .applyBackendTriggerEvent(backendMsg.data, backendMsg.order?.id);
+                      void useAutomationStore.getState().fetchTriggers();
+                    });
+                  }
+                  void useTradingStore.getState().fetchOrders();
+                  void useWalletStore.getState().fetchPortfolio();
                 }
                 break;
               }

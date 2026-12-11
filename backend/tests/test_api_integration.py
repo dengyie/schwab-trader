@@ -629,6 +629,56 @@ def test_market_tickers_conditional_request(monkeypatch):
     assert r3.headers.get("etag") != etag
 
 
+def test_market_tickers_open_session_stale_etag_consistent(monkeypatch):
+    """During open market hours an undecorated stale quote must still emit the
+    same ``isStale`` boolean on cold build and cached overlay so 304 holds."""
+    from datetime import datetime, timezone
+    from fastapi import FastAPI
+    from app.api.routes import create_api_router
+    from app.models.trading import Quote
+
+    monkeypatch.setattr(
+        "app.api.routes.freshness_updates",
+        lambda _ts, _mkt, now=None: {"age_seconds": 3600.0, "is_stale": True},
+    )
+
+    class _Broker:
+        def get_fx_rates(self):
+            return {"USD": 1.0}
+
+    old_quote = Quote(
+        symbol="SPY", bid=99.9, ask=100.1, last=100.0, volume=123,
+        timestamp=datetime(2026, 11, 11, 15, 0, tzinfo=timezone.utc),
+        is_stale=None,
+    )
+
+    class _Feed:
+        symbols = ["SPY"]
+        historical_bars: dict = {}
+
+        def get_latest_quote(self, _sym: str):
+            return old_quote
+
+        def get_daily_stats(self, _sym: str):
+            return {"prev_close": 100.0, "day_high": 101.0, "day_low": 99.0, "volume": 123}
+
+        def ensure_daily_stats(self, *args, **kwargs):
+            return None
+
+    app2 = FastAPI()
+    app2.include_router(create_api_router(_Broker(), _Feed()))
+    client = TestClient(app2)
+
+    r1 = client.get("/api/market/tickers?market=US", headers=AUTH)
+    assert r1.status_code == 200
+    assert r1.json()[0]["isStale"] is True
+    r2 = client.get(
+        "/api/market/tickers?market=US",
+        headers={**AUTH, "If-None-Match": r1.headers["etag"]},
+    )
+    assert r2.status_code == 304
+
+
 def test_portfolio_history_endpoint(monkeypatch):
     """/api/portfolio/history forwards to the venue curve; a fresh account
     (no history) is a 404 the client maps to its empty state, never zeros."""
