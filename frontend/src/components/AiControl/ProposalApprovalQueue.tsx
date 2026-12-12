@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ApiError } from '../../services/apiClient';
 import { EmptyState } from '../awesome-ui/EmptyState';
 import { ToolApprovalCard, type ToolApprovalStatus } from '../awesome-ui/ToolApprovalCard';
@@ -13,6 +13,20 @@ function mapProposalStatus(status: AiProposal['status']): ToolApprovalStatus {
   return 'pending';
 }
 
+function formatTtl(expiresAtIso: string, nowMs: number, expiredText: string): { label: string; urgent: boolean; expired: boolean } {
+  const diffSec = Math.floor((Date.parse(expiresAtIso) - nowMs) / 1000);
+  if (!Number.isFinite(diffSec) || diffSec <= 0) {
+    return { label: expiredText, urgent: true, expired: true };
+  }
+  const m = Math.floor(diffSec / 60);
+  const s = diffSec % 60;
+  return {
+    label: m > 0 ? `${m}m ${s}s` : `${s}s`,
+    urgent: diffSec < 60,
+    expired: false,
+  };
+}
+
 export function ProposalApprovalQueue() {
   const { t } = useI18n();
   const proposals = useAiControlStore((s) => s.proposals);
@@ -20,10 +34,20 @@ export function ProposalApprovalQueue() {
   const setProposalFilter = useAiControlStore((s) => s.setProposalFilter);
   const approveProposal = useAiControlStore((s) => s.approveProposal);
   const rejectProposal = useAiControlStore((s) => s.rejectProposal);
+  const pendingProposalIds = useAiControlStore((s) => s.pendingProposalIds);
   const isActionLoading = useAiControlStore((s) => s.isActionLoading);
 
   const [driftErrors, setDriftErrors] = useState<Record<string, string>>({});
   const [rejectNotes, setRejectNotes] = useState<Record<string, string>>({});
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const hasPending = proposals.some((p) => p.status === 'PENDING');
+  useEffect(() => {
+    if (!hasPending) return;
+    setNowMs(Date.now());
+    const id = setInterval(() => setNowMs(Date.now()), 5000);
+    return () => clearInterval(id);
+  }, [hasPending]);
 
   const handleApprove = async (proposalId: string, force = false) => {
     try {
@@ -35,14 +59,29 @@ export function ProposalApprovalQueue() {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (err instanceof ApiError && err.status === 409) {
+      if (
+        err instanceof ApiError &&
+        err.status === 409 &&
+        (msg.includes('AI_PRICE_DRIFT') || msg.toLowerCase().includes('drifted'))
+      ) {
         setDriftErrors((prev) => ({ ...prev, [proposalId]: msg }));
+      } else {
+        setDriftErrors((prev) => {
+          if (!(proposalId in prev)) return prev;
+          const next = { ...prev };
+          delete next[proposalId];
+          return next;
+        });
       }
     }
   };
 
   const handleReject = async (proposalId: string) => {
-    await rejectProposal(proposalId, rejectNotes[proposalId]?.trim() || undefined);
+    try {
+      await rejectProposal(proposalId, rejectNotes[proposalId]?.trim() || undefined);
+    } catch {
+      // store surfaces error & refreshes conflicting/expired proposals
+    }
   };
 
   return (
@@ -81,6 +120,13 @@ export function ProposalApprovalQueue() {
             const isHighRisk = prop.estimated_usd >= 1000 || prop.action_type === 'trigger';
             const side = String(prop.payload?.side ?? 'ORDER');
             const orderType = String(prop.payload?.order_type ?? '');
+            const isPendingThis = Boolean(pendingProposalIds[prop.proposal_id]);
+            const ttl = prop.status === 'PENDING' ? formatTtl(prop.expires_at, nowMs, t.aiControl.expiredTag) : null;
+            const triggerOp = prop.payload?.operator === 'lte' ? '≤' : '≥';
+            const triggerCondText =
+              prop.action_type === 'trigger' && prop.payload?.threshold != null
+                ? `${triggerOp} ${prop.payload.threshold}`
+                : null;
 
             return (
               <div key={prop.proposal_id} className={styles.proposalCard}>
@@ -128,15 +174,38 @@ export function ProposalApprovalQueue() {
                     </div>
                   </div>
                   <div>
-                    <div className="text-[var(--text-tertiary)]">{t.aiControl.expiresAt}</div>
-                    <div className="font-medium text-[var(--text-secondary)] tabular-nums">
-                      {new Date(prop.expires_at).toLocaleTimeString()}
+                    <div className="text-[var(--text-tertiary)]">
+                      {ttl ? t.aiControl.expiresIn : t.aiControl.expiresAt}
+                    </div>
+                    <div
+                      className={`font-medium tabular-nums ${
+                        ttl?.expired
+                          ? 'text-[var(--color-error)]'
+                          : ttl?.urgent
+                            ? 'text-[var(--color-warning)]'
+                            : 'text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {ttl ? ttl.label : new Date(prop.expires_at).toLocaleTimeString()}
                     </div>
                   </div>
                 </div>
 
+                {triggerCondText && (
+                  <div className="text-xs text-[var(--text-secondary)]">
+                    <span className="text-[var(--text-tertiary)]">{t.aiControl.triggerCondition}: </span>
+                    <strong className="tabular-nums">{triggerCondText}</strong>
+                    {prop.payload?.quantity_value != null && (
+                      <span className="ml-2 tabular-nums">
+                        ({String(prop.payload.quantity_value)}
+                        {prop.payload.quantity_mode === 'percent' ? '%' : ''})
+                      </span>
+                    )}
+                  </div>
+                )}
+
                 <div className={styles.reasonBox}>
-                  <strong>Thesis:</strong> {prop.ai_reason}
+                  <strong>{t.aiControl.thesisLabel}:</strong> {prop.ai_reason}
                   {prop.confidence != null && (
                     <span className="ml-2 text-[var(--text-tertiary)]">
                       ({t.aiControl.confidence}: {Math.round(prop.confidence * 100)}%)
@@ -161,7 +230,7 @@ export function ProposalApprovalQueue() {
                     <span>{driftMsg}</span>
                     <button
                       type="button"
-                      disabled={isActionLoading}
+                      disabled={isActionLoading || isPendingThis}
                       onClick={() => {
                         void handleApprove(prop.proposal_id, true);
                       }}
@@ -178,6 +247,14 @@ export function ProposalApprovalQueue() {
                   args={prop.payload}
                   risk={isHighRisk ? 'high' : 'low'}
                   status={mapProposalStatus(prop.status)}
+                  disabled={isPendingThis}
+                  labels={{
+                    approve: t.aiControl.approve,
+                    reject: t.aiControl.reject,
+                    approved: t.aiControl.approvedLabel,
+                    rejected: t.aiControl.rejectedLabel,
+                    highRisk: t.aiControl.highRiskLabel,
+                  }}
                   onApprove={() => {
                     void handleApprove(prop.proposal_id, false);
                   }}

@@ -92,6 +92,22 @@ function CompactTriggerRow({ trigger, onDelete, onToggle }: TriggerItemProps) {
     <tr className={styles.compactRow}>
       <td>
         <span className={styles.compactSymbol}>{baseAsset}</span>
+        {trigger.source === 'ai' && (
+          <span
+            title={trigger.aiReason || 'AI Trigger'}
+            style={{
+              marginLeft: 4,
+              padding: '1px 4px',
+              borderRadius: 4,
+              fontSize: 9,
+              fontWeight: 700,
+              background: 'rgba(139, 92, 246, 0.16)',
+              color: '#8b5cf6',
+            }}
+          >
+            AI
+          </span>
+        )}
       </td>
       <td>
         <span className={styles.compactCondition}>
@@ -153,6 +169,21 @@ function TriggerItem({ trigger, onDelete, onToggle }: TriggerItemProps) {
         <div className={styles.symbolType}>
           <span className={styles.symbol}>{trigger.symbol}</span>
           <span className={styles.type}>{(automationStrings.type as any)[trigger.type] || trigger.type}</span>
+          {trigger.source === 'ai' && (
+            <span
+              title={trigger.aiReason || 'AI Trigger'}
+              style={{
+                padding: '2px 5px',
+                borderRadius: 4,
+                fontSize: 10,
+                fontWeight: 700,
+                background: 'rgba(139, 92, 246, 0.16)',
+                color: '#8b5cf6',
+              }}
+            >
+              AI
+            </span>
+          )}
         </div>
         {getStatusBadge(trigger.status)}
       </div>

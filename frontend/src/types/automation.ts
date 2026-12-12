@@ -42,6 +42,10 @@ export interface Trigger {
   // 服务端持久化触发器（2026-12-12：order 类条件/止盈止损同步到 /api/triggers）
   serverManaged?: boolean;       // true 表示由后端 TriggerService 托管执行，前端不再重复下单
   triggeredOrderId?: string;     // 后端触发生成的真实/仿真订单 ID
+  source?: 'human' | 'ai';       // 创建来源（人工 vs Agent API Key）
+  aiKeyId?: string;
+  aiProposalId?: string;
+  aiReason?: string;
 }
 
 export interface TriggerCondition {

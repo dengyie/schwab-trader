@@ -145,6 +145,20 @@ export async function probeSession(): Promise<boolean> {
   }
 }
 
+/** Detailed session probe so transient 502/network blips during deploys do not force logout. */
+export async function probeSessionStatus(): Promise<'live' | 'unauthorized' | 'transient_error'> {
+  try {
+    const response = await apiFetch('/auth/verify');
+    if (response.ok) return 'live';
+    return response.status >= 500 ? 'transient_error' : 'unauthorized';
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) {
+      return 'unauthorized';
+    }
+    return 'transient_error';
+  }
+}
+
 /** Revoke the server-side session and drop the cookie. */
 export async function destroySession(): Promise<void> {
   try {

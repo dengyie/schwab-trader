@@ -65,6 +65,8 @@ export interface AiControlState {
   attribution: AiAttributionSummary | null;
   /** Security invariant: one-time plaintext raw key lives ONLY in RAM, never in localStorage. */
   newlyCreatedRawKey: NewlyCreatedKeyBanner | null;
+  proposalsLoaded: boolean;
+  pendingProposalIds: Record<string, boolean>;
   isLoading: boolean;
   isActionLoading: boolean;
   error: string | null;
@@ -72,8 +74,9 @@ export interface AiControlState {
   auditKeyFilter: string | null;
   auditOutcomeFilter: string | null;
 
+  clearError: () => void;
   fetchAll: () => Promise<void>;
-  fetchStatus: () => Promise<AiControlStatus | null>;
+  fetchStatus: (opts?: { silent?: boolean }) => Promise<AiControlStatus | null>;
   fetchKeys: () => Promise<AiKeySummary[]>;
   fetchProposals: (status?: ProposalStatus | 'ALL') => Promise<AiProposal[]>;
   fetchAudit: (opts?: { keyId?: string | null; outcome?: string | null }) => Promise<void>;
@@ -118,13 +121,21 @@ export interface AiControlState {
   reset: () => void;
 }
 
+let sessionEpoch = 0;
+let statusSeq = 0;
+let keysSeq = 0;
+let proposalsSeq = 0;
+let auditSeq = 0;
+
 const initialState = {
-  status: null,
+  status: null as AiControlStatus | null,
   keys: [] as AiKeySummary[],
   proposals: [] as AiProposal[],
   auditEvents: [] as AiAuditEvent[],
   attribution: null as AiAttributionSummary | null,
   newlyCreatedRawKey: null as NewlyCreatedKeyBanner | null,
+  proposalsLoaded: false,
+  pendingProposalIds: {} as Record<string, boolean>,
   isLoading: false,
   isActionLoading: false,
   error: null as string | null,
@@ -136,67 +147,113 @@ const initialState = {
 export const useAiControlStore = create<AiControlState>((set, get) => ({
   ...initialState,
 
-  fetchStatus: async () => {
+  clearError: () => set({ error: null }),
+
+  fetchStatus: async (opts) => {
+    const epoch = sessionEpoch;
+    const seq = ++statusSeq;
     try {
       const status = await requestAiJson<AiControlStatus>('/ai/status');
-      set({ status, error: null });
+      if (epoch !== sessionEpoch || seq !== statusSeq) return null;
+      set(opts?.silent ? { status } : { status, error: null });
       return status;
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : String(err) });
+      if (epoch !== sessionEpoch) return null;
+      if (!opts?.silent) {
+        set({ error: err instanceof Error ? err.message : String(err) });
+      }
       return null;
     }
   },
 
   fetchKeys: async () => {
-    const keys = await requestAiJson<AiKeySummary[]>('/ai/keys');
-    set({ keys });
-    return keys;
+    const epoch = sessionEpoch;
+    const seq = ++keysSeq;
+    try {
+      const keys = await requestAiJson<AiKeySummary[]>('/ai/keys');
+      if (epoch !== sessionEpoch || seq !== keysSeq) return get().keys;
+      set({ keys });
+      return keys;
+    } catch (err) {
+      if (epoch === sessionEpoch) {
+        set({ error: err instanceof Error ? err.message : String(err) });
+      }
+      return get().keys;
+    }
   },
 
   fetchProposals: async (statusOverride) => {
+    const epoch = sessionEpoch;
+    const seq = ++proposalsSeq;
     const filter = statusOverride ?? get().proposalFilter;
     const qs = filter && filter !== 'ALL' ? `?status=${encodeURIComponent(filter)}&limit=100` : '?limit=100';
-    const proposals = await requestAiJson<AiProposal[]>(`/ai/proposals${qs}`);
-    set({ proposals });
-    return proposals;
+    try {
+      const proposals = await requestAiJson<AiProposal[]>(`/ai/proposals${qs}`);
+      if (epoch !== sessionEpoch || seq !== proposalsSeq) return get().proposals;
+      set({ proposals, proposalsLoaded: true });
+      return proposals;
+    } catch (err) {
+      if (epoch === sessionEpoch) {
+        set({ error: err instanceof Error ? err.message : String(err) });
+      }
+      return get().proposals;
+    }
   },
 
   fetchAudit: async (opts) => {
+    const epoch = sessionEpoch;
+    const seq = ++auditSeq;
     const keyId = opts && 'keyId' in opts ? opts.keyId : get().auditKeyFilter;
     const outcome = opts && 'outcome' in opts ? opts.outcome : get().auditOutcomeFilter;
     const params = new URLSearchParams({ limit: '100' });
     if (keyId) params.set('key_id', keyId);
     if (outcome) params.set('outcome', outcome);
-    const data = await requestAiJson<AiAuditResponse>(`/ai/audit?${params.toString()}`);
-    set({ auditEvents: data.items, attribution: data.stats });
+    try {
+      const data = await requestAiJson<AiAuditResponse>(`/ai/audit?${params.toString()}`);
+      if (epoch !== sessionEpoch || seq !== auditSeq) return;
+      set({ auditEvents: data.items, attribution: data.stats });
+    } catch (err) {
+      if (epoch === sessionEpoch) {
+        set({ error: err instanceof Error ? err.message : String(err) });
+      }
+    }
   },
 
   fetchAll: async () => {
+    const epoch = sessionEpoch;
+    const sSeq = ++statusSeq;
+    const kSeq = ++keysSeq;
+    const pSeq = ++proposalsSeq;
+    const aSeq = ++auditSeq;
     set({ isLoading: true, error: null });
     try {
-      const [status, keys, proposals] = await Promise.all([
-        requestAiJson<AiControlStatus>('/ai/status'),
-        requestAiJson<AiKeySummary[]>('/ai/keys'),
-        requestAiJson<AiProposal[]>(
-          get().proposalFilter === 'ALL'
-            ? '/ai/proposals?limit=100'
-            : `/ai/proposals?status=${encodeURIComponent(get().proposalFilter)}&limit=100`,
-        ),
-      ]);
+      const propPath =
+        get().proposalFilter === 'ALL'
+          ? '/ai/proposals?limit=100'
+          : `/ai/proposals?status=${encodeURIComponent(get().proposalFilter)}&limit=100`;
       const params = new URLSearchParams({ limit: '100' });
       const { auditKeyFilter, auditOutcomeFilter } = get();
       if (auditKeyFilter) params.set('key_id', auditKeyFilter);
       if (auditOutcomeFilter) params.set('outcome', auditOutcomeFilter);
-      const audit = await requestAiJson<AiAuditResponse>(`/ai/audit?${params.toString()}`);
-      set({
-        status,
-        keys,
-        proposals,
-        auditEvents: audit.items,
-        attribution: audit.stats,
+
+      const [status, keys, proposals, audit] = await Promise.all([
+        requestAiJson<AiControlStatus>('/ai/status'),
+        requestAiJson<AiKeySummary[]>('/ai/keys'),
+        requestAiJson<AiProposal[]>(propPath),
+        requestAiJson<AiAuditResponse>(`/ai/audit?${params.toString()}`),
+      ]);
+      if (epoch !== sessionEpoch) return;
+      set((state) => ({
+        status: sSeq === statusSeq ? status : state.status,
+        keys: kSeq === keysSeq ? keys : state.keys,
+        proposals: pSeq === proposalsSeq ? proposals : state.proposals,
+        proposalsLoaded: pSeq === proposalsSeq ? true : state.proposalsLoaded,
+        auditEvents: aSeq === auditSeq ? audit.items : state.auditEvents,
+        attribution: aSeq === auditSeq ? audit.stats : state.attribution,
         isLoading: false,
-      });
+      }));
     } catch (err) {
+      if (epoch !== sessionEpoch) return;
       set({
         isLoading: false,
         error: err instanceof Error ? err.message : String(err),
@@ -230,7 +287,7 @@ export const useAiControlStore = create<AiControlState>((set, get) => ({
         },
         isActionLoading: false,
       }));
-      void get().fetchStatus();
+      void get().fetchStatus({ silent: true });
       void get().fetchAudit();
       return res;
     } catch (err) {
@@ -255,7 +312,7 @@ export const useAiControlStore = create<AiControlState>((set, get) => ({
         keys: state.keys.map((k) => (k.key_id === keyId ? updated : k)),
         isActionLoading: false,
       }));
-      void get().fetchStatus();
+      void get().fetchStatus({ silent: true });
       return updated;
     } catch (err) {
       set({
@@ -278,7 +335,7 @@ export const useAiControlStore = create<AiControlState>((set, get) => ({
           state.newlyCreatedRawKey?.keyId === keyId ? null : state.newlyCreatedRawKey,
         isActionLoading: false,
       }));
-      void get().fetchStatus();
+      void get().fetchStatus({ silent: true });
       void get().fetchAudit();
     } catch (err) {
       set({
@@ -383,7 +440,14 @@ export const useAiControlStore = create<AiControlState>((set, get) => ({
   },
 
   approveProposal: async (proposalId, forceIgnoreDrift = false, note) => {
-    set({ isActionLoading: true, error: null });
+    if (get().pendingProposalIds[proposalId]) {
+      throw new Error('Proposal action already in progress');
+    }
+    set((state) => ({
+      isActionLoading: true,
+      error: null,
+      pendingProposalIds: { ...state.pendingProposalIds, [proposalId]: true },
+    }));
     try {
       const res = await requestAiJson<ApproveProposalResponse>(
         `/ai/proposals/${encodeURIComponent(proposalId)}/approve`,
@@ -400,12 +464,14 @@ export const useAiControlStore = create<AiControlState>((set, get) => ({
           state.proposalFilter === 'PENDING'
             ? updated.filter((p) => p.status === 'PENDING')
             : updated;
+        const { [proposalId]: _, ...restPending } = state.pendingProposalIds;
         return {
           proposals: filtered,
+          pendingProposalIds: restPending,
           isActionLoading: false,
         };
       });
-      void get().fetchStatus();
+      void get().fetchStatus({ silent: true });
       void get().fetchAudit();
       void import('./tradingStore').then(({ useTradingStore }) => {
         void useTradingStore.getState().fetchOrders();
@@ -418,16 +484,37 @@ export const useAiControlStore = create<AiControlState>((set, get) => ({
       });
       return res;
     } catch (err) {
-      set({
-        isActionLoading: false,
-        error: err instanceof Error ? err.message : String(err),
+      set((state) => {
+        const { [proposalId]: _, ...restPending } = state.pendingProposalIds;
+        return {
+          isActionLoading: false,
+          pendingProposalIds: restPending,
+          error: err instanceof Error ? err.message : String(err),
+        };
       });
+      const msg = err instanceof Error ? err.message : String(err);
+      if (
+        err instanceof ApiError &&
+        err.status === 409 &&
+        !msg.includes('AI_PRICE_DRIFT') &&
+        !msg.toLowerCase().includes('drifted')
+      ) {
+        void get().fetchProposals();
+        void get().fetchStatus({ silent: true });
+      }
       throw err;
     }
   },
 
   rejectProposal: async (proposalId, reason) => {
-    set({ isActionLoading: true, error: null });
+    if (get().pendingProposalIds[proposalId]) {
+      throw new Error('Proposal action already in progress');
+    }
+    set((state) => ({
+      isActionLoading: true,
+      error: null,
+      pendingProposalIds: { ...state.pendingProposalIds, [proposalId]: true },
+    }));
     try {
       const updatedProp = await requestAiJson<AiProposal>(
         `/ai/proposals/${encodeURIComponent(proposalId)}/reject`,
@@ -444,19 +531,29 @@ export const useAiControlStore = create<AiControlState>((set, get) => ({
           state.proposalFilter === 'PENDING'
             ? updated.filter((p) => p.status === 'PENDING')
             : updated;
+        const { [proposalId]: _, ...restPending } = state.pendingProposalIds;
         return {
           proposals: filtered,
+          pendingProposalIds: restPending,
           isActionLoading: false,
         };
       });
-      void get().fetchStatus();
+      void get().fetchStatus({ silent: true });
       void get().fetchAudit();
       return updatedProp;
     } catch (err) {
-      set({
-        isActionLoading: false,
-        error: err instanceof Error ? err.message : String(err),
+      set((state) => {
+        const { [proposalId]: _, ...restPending } = state.pendingProposalIds;
+        return {
+          isActionLoading: false,
+          pendingProposalIds: restPending,
+          error: err instanceof Error ? err.message : String(err),
+        };
       });
+      if (err instanceof ApiError && err.status === 409) {
+        void get().fetchProposals();
+        void get().fetchStatus({ silent: true });
+      }
       throw err;
     }
   },
@@ -473,10 +570,14 @@ export const useAiControlStore = create<AiControlState>((set, get) => ({
         status: state.status
           ? {
               ...state.status,
-              pending_proposals: Math.max(
-                pendingCount,
-                exists ? state.status.pending_proposals : state.status.pending_proposals + 1,
-              ),
+              pending_proposals: state.proposalsLoaded
+                ? Math.max(
+                    pendingCount,
+                    exists ? state.status.pending_proposals : state.status.pending_proposals + 1,
+                  )
+                : exists
+                  ? state.status.pending_proposals
+                  : state.status.pending_proposals + 1,
             }
           : state.status,
       };
@@ -485,6 +586,7 @@ export const useAiControlStore = create<AiControlState>((set, get) => ({
 
   applyWsProposalResolved: (evt) => {
     set((state) => {
+      const target = state.proposals.find((p) => p.proposal_id === evt.proposal_id);
       const updated = state.proposals.map((p) =>
         p.proposal_id === evt.proposal_id
           ? {
@@ -500,7 +602,11 @@ export const useAiControlStore = create<AiControlState>((set, get) => ({
         state.proposalFilter === 'PENDING'
           ? updated.filter((p) => p.status === 'PENDING')
           : updated;
-      const pendingCount = updated.filter((p) => p.status === 'PENDING').length;
+      const pendingCount = state.proposalsLoaded
+        ? updated.filter((p) => p.status === 'PENDING').length
+        : target && target.status !== 'PENDING'
+          ? state.status?.pending_proposals ?? 0
+          : Math.max(0, (state.status?.pending_proposals ?? 1) - 1);
       return {
         proposals: filtered,
         status: state.status
@@ -508,6 +614,7 @@ export const useAiControlStore = create<AiControlState>((set, get) => ({
           : state.status,
       };
     });
+    void get().fetchStatus({ silent: true });
   },
 
   applyWsKillSwitch: (evt) => {
@@ -523,6 +630,7 @@ export const useAiControlStore = create<AiControlState>((set, get) => ({
     }));
     if (evt.active) {
       void get().fetchProposals();
+      void get().fetchStatus({ silent: true });
     }
   },
 
@@ -539,5 +647,12 @@ export const useAiControlStore = create<AiControlState>((set, get) => ({
     }));
   },
 
-  reset: () => set({ ...initialState }),
+  reset: () => {
+    sessionEpoch += 1;
+    statusSeq = 0;
+    keysSeq = 0;
+    proposalsSeq = 0;
+    auditSeq = 0;
+    set({ ...initialState });
+  },
 }));

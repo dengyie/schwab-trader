@@ -170,6 +170,7 @@ class AiProposal(BaseModel):
     currency: str
     payload: Dict[str, Any]
     ref_price: float
+    quote_ref_price: Optional[float] = None
     estimated_usd: float
     ai_reason: str
     confidence: Optional[float] = None

@@ -700,7 +700,8 @@ def test_three_state_circuit_breaker_rejections_and_drawdown():
     assert iso_guard.get_config().circuit_state == "OPEN"
 
 
-def test_trigger_service_fire_time_secondary_guard():
+def test_trigger_service_fire_time_secondary_guard(monkeypatch):
+    monkeypatch.setattr("app.engine.trigger_service.is_market_open", lambda _m: True)
     with TestClient(app) as client:
         _set_quote("SPY", 500.0)
         created = client.post(
@@ -865,3 +866,333 @@ def test_owner_isolation_agent_ownership_and_ws_gating():
             ws.send_json({"action": "SUBSCRIBE", "symbol": "SPY"})
             frame = ws.receive_json()
             assert frame["type"] != "PORTFOLIO_SNAPSHOT"
+
+
+def test_pricing_fx_percent_trigger_and_market_open_guard(monkeypatch):
+    # 1. _resolve_ref_price ignores stop_price on MARKET & TRAILING_STOP and uses max on STOP;
+    #    uses last when book_available=False and ask/bid when book_available=True.
+    q_nobook = Quote(symbol="SPY", bid=499.0, ask=501.0, last=500.0, book_available=False)
+    q_book = Quote(symbol="SPY", bid=499.0, ask=501.0, last=500.0, book_available=True)
+    assert (
+        AiRiskGuard._resolve_ref_price(
+            side=OrderSide.BUY,
+            order_type=OrderType.MARKET,
+            limit_price=None,
+            stop_price=50.0,
+            quote=q_nobook,
+        )
+        == 500.0
+    )
+    assert (
+        AiRiskGuard._resolve_ref_price(
+            side=OrderSide.BUY,
+            order_type=OrderType.MARKET,
+            limit_price=None,
+            stop_price=50.0,
+            quote=q_book,
+        )
+        == 501.0
+    )
+    assert (
+        AiRiskGuard._resolve_ref_price(
+            side=OrderSide.BUY,
+            order_type=OrderType.STOP,
+            limit_price=520.0,
+            stop_price=515.0,
+            quote=q_book,
+        )
+        == 520.0
+    )
+
+    # 2. Fail closed when FX rate is unknown/0 for non-USD market
+    ks, audit, guard = _make_isolated_guard()
+    rec, _ = ks.create_key(
+        AiKeyCreateRequest(
+            name="fx-fail-closed",
+            scopes=["trade:propose", "trade:execute"],
+            policy=AiKeyPolicy(
+                execution_mode="auto_strict",
+                allowed_markets=["HK"],
+                max_order_usd=50_000,
+                cooldown_seconds=0,
+            ),
+        )
+    )
+    res_fx = guard.evaluate_order(
+        principal=AuthPrincipal(role="agent", auth_via="agent_key", scopes=rec.scopes, key_id=rec.key_id, key_name=rec.name),
+        raw_payload={"symbol": "0700.HK", "side": "BUY", "order_type": "LIMIT", "quantity": 100, "price": 400.0, "client_order_id": "fx-missing"},
+        symbol="0700.HK",
+        market_opt="HK",
+        side=OrderSide.BUY,
+        order_type=OrderType.LIMIT,
+        quantity=100,
+        price=400.0,
+        stop_price=None,
+        ai_reason="HK check",
+        confidence=0.9,
+        quote=Quote(symbol="0700.HK", bid=400.0, ask=400.0, last=400.0, market="HK", currency="HKD"),
+        portfolio=Portfolio(cash=100_000, buying_power=100_000, total_equity=100_000, fx_rates={"USD": 1.0}),
+        fx_fn=lambda c: 1.0 if c == "USD" else 0.0,
+        client_order_id="fx-missing",
+    )
+    assert res_fx.outcome == "block" and res_fx.block_code == "FX_RATE_UNAVAILABLE"
+
+    # 3. MARKET/TRAILING_STOP with stop_price rejected, percent SELL trigger uses held position,
+    #    closed market retains pre-threshold baseline, HALF_OPEN blocks auto trigger & re-opens on reject
+    with TestClient(app) as client:
+        _set_quote("SPY", 500.0)
+        created = client.post(
+            "/api/ai/keys",
+            headers=OWNER_AUTH,
+            json={
+                "name": "pct-seller",
+                "scopes": ["market:read", "portfolio:read", "trade:propose", "trade:execute"],
+                "policy": {
+                    "execution_mode": "auto_strict",
+                    "allowed_markets": ["US"],
+                    "max_order_usd": 1500,
+                    "max_daily_volume_usd": 2000,
+                    "max_position_pct": 1.0,
+                    "cooldown_seconds": 0,
+                },
+            },
+        ).json()
+        agent_hdrs = {"X-AI-Key": created["raw_key"]}
+
+        # stop_price on MARKET rejected cleanly (400)
+        bad_mkt = client.post(
+            "/api/orders",
+            headers=agent_hdrs,
+            json={
+                "symbol": "SPY",
+                "side": "BUY",
+                "order_type": "MARKET",
+                "quantity": 1,
+                "stop_price": 10.0,
+                "client_order_id": "bad-stop",
+                "ai_reason": "Should fail",
+            },
+        )
+        assert bad_mkt.status_code == 400 and "MARKET_RULE_REJECTED" in bad_mkt.json()["detail"]
+
+        # Seed a 2-share ($1000) long position
+        assert (
+            client.post(
+                "/api/orders",
+                headers=OWNER_AUTH,
+                json={"symbol": "SPY", "side": "BUY", "order_type": "MARKET", "quantity": 2},
+            ).status_code
+            == 200
+        )
+
+        # SELL 100% trigger ($1000 <= $1500 max_order_usd, even though portfolio equity is ~$100,000!)
+        monkeypatch.setattr("app.engine.trigger_service.is_market_open", lambda _m: False)
+        trg = client.post(
+            "/api/triggers",
+            headers=agent_hdrs,
+            json={
+                "symbol": "SPY",
+                "operator": "gte",
+                "threshold": 520.0,
+                "side": "SELL",
+                "order_type": "MARKET",
+                "quantity_mode": "percent",
+                "quantity_value": 100,
+                "ai_reason": "Take profit 100% of SPY",
+            },
+        )
+        assert trg.status_code == 200
+        trg_id = trg.json()["id"]
+
+        # Pre-threshold baseline below 520, then cross while market is closed -> must NOT burn or lose prev
+        trigger_service.on_quote(Quote(symbol="SPY", bid=510.0, ask=510.0, last=510.0, volume=100))
+        closed_fired = trigger_service.on_quote(
+            Quote(symbol="SPY", bid=525.0, ask=525.0, last=525.0, volume=100)
+        )
+        assert closed_fired == []
+
+        # Market opens -> same quote now fires cleanly!
+        monkeypatch.setattr("app.engine.trigger_service.is_market_open", lambda _m: True)
+        open_fired = trigger_service.on_quote(
+            Quote(symbol="SPY", bid=525.0, ask=525.0, last=525.0, volume=100)
+        )
+        assert len(open_fired) == 1 and open_fired[0].id == trg_id and open_fired[0].status == "completed"
+
+        # Verify HALF_OPEN blocks autonomous triggers and re-opens on rejection
+        client.patch("/api/ai/policy", headers=OWNER_AUTH, json={"max_consecutive_rejections": 5})
+        ai_guard.reset_circuit(CircuitResetRequest(target_state="HALF_OPEN", note="test"))
+        ai_guard.record_rejection_outcome(created["key"]["key_id"])
+        assert ai_guard.get_config().circuit_state == "OPEN"
+
+
+def test_concurrent_approve_limit_drift_and_isolation(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    with TestClient(app) as client:
+        _set_quote("SPY", 500.0)
+        key_a = client.post(
+            "/api/ai/keys",
+            headers=OWNER_AUTH,
+            json={
+                "name": "agent-a",
+                "scopes": ["market:read", "portfolio:read", "trade:propose", "trade:execute"],
+                "policy": {
+                    "execution_mode": "auto_with_overflow_hitl",
+                    "allowed_markets": ["US"],
+                    "max_order_usd": 5000,
+                    "hitl_threshold_usd": 450,
+                    "cooldown_seconds": 0,
+                },
+            },
+        ).json()
+        key_b = client.post(
+            "/api/ai/keys",
+            headers=OWNER_AUTH,
+            json={
+                "name": "agent-b",
+                "scopes": ["market:read", "portfolio:read", "trade:propose", "trade:execute"],
+                "policy": {
+                    "execution_mode": "auto_strict",
+                    "allowed_markets": ["US"],
+                    "max_order_usd": 5000,
+                    "cooldown_seconds": 0,
+                },
+            },
+        ).json()
+        hdrs_a = {"X-AI-Key": key_a["raw_key"]}
+        hdrs_b = {"X-AI-Key": key_b["raw_key"]}
+
+        # Cross-agent client_order_id isolation: same client_order_id creates distinct orders
+        r_a = client.post(
+            "/api/orders",
+            headers=hdrs_a,
+            json={
+                "symbol": "SPY",
+                "side": "BUY",
+                "order_type": "LIMIT",
+                "quantity": 1,
+                "price": 100.0,
+                "client_order_id": "shared-cid",
+                "ai_reason": "Agent A",
+            },
+        )
+        r_b = client.post(
+            "/api/orders",
+            headers=hdrs_b,
+            json={
+                "symbol": "SPY",
+                "side": "BUY",
+                "order_type": "LIMIT",
+                "quantity": 1,
+                "price": 101.0,
+                "client_order_id": "shared-cid",
+                "ai_reason": "Agent B",
+            },
+        )
+        assert r_a.status_code == 200 and r_b.status_code == 200
+        assert r_a.json()["order_id"] != r_b.json()["order_id"]
+
+        # Dip-buy LIMIT proposal ($400 when spot=$500, total=$800 > $450 HITL)
+        prop_resp = client.post(
+            "/api/orders",
+            headers=hdrs_a,
+            json={
+                "symbol": "SPY",
+                "side": "BUY",
+                "order_type": "LIMIT",
+                "quantity": 2,
+                "price": 400.0,
+                "client_order_id": "dip-prop",
+                "ai_reason": "Dip buy",
+            },
+        )
+        assert prop_resp.status_code == 202
+        prop = prop_resp.json()["proposal"]
+        pid = prop["proposal_id"]
+        assert prop["quote_ref_price"] == 500.0
+
+        # Concurrent approve calls -> exactly 1 EXECUTED (200) and 1 CONFLICT (409)
+        def _approve():
+            return client.post(f"/api/ai/proposals/{pid}/approve", headers=OWNER_AUTH, json={}).status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            statuses = sorted(list(pool.map(lambda _: _approve(), range(2))))
+        assert statuses == [200, 409]
+
+        # Idempotent retry of the approved proposal's client_order_id replays the executed order
+        replay = client.post(
+            "/api/orders",
+            headers=hdrs_a,
+            json={
+                "symbol": "SPY",
+                "side": "BUY",
+                "order_type": "LIMIT",
+                "quantity": 2,
+                "price": 400.0,
+                "client_order_id": "dip-prop",
+                "ai_reason": "Retry after approval",
+            },
+        )
+        assert replay.status_code == 200 and replay.json()["ai_proposal_id"] == pid
+
+        # Pending proposal cannot be approved once issuing key is paused
+        prop2 = client.post(
+            "/api/orders",
+            headers=hdrs_a,
+            json={
+                "symbol": "SPY",
+                "side": "BUY",
+                "order_type": "LIMIT",
+                "quantity": 2,
+                "price": 400.0,
+                "client_order_id": "pause-check",
+                "ai_reason": "Check pause",
+            },
+        ).json()["proposal"]["proposal_id"]
+        client.patch(f"/api/ai/keys/{key_a['key']['key_id']}", headers=OWNER_AUTH, json={"status": "paused"})
+        paused_app = client.post(f"/api/ai/proposals/{prop2}/approve", headers=OWNER_AUTH, json={})
+        assert paused_app.status_code == 403 and "AI_KEY_INACTIVE" in paused_app.json()["detail"]
+
+        # Closing SELL order updates realized_pnl_usd in attribution & portfolio reset rebaselines daily equity
+        assert (
+            client.post(
+                "/api/orders",
+                headers=hdrs_b,
+                json={
+                    "symbol": "SPY",
+                    "side": "BUY",
+                    "order_type": "MARKET",
+                    "quantity": 1,
+                    "client_order_id": "open-b",
+                    "ai_reason": "Open long",
+                },
+            ).status_code
+            == 200
+        )
+        _set_quote("SPY", 520.0)
+        assert (
+            client.post(
+                "/api/orders",
+                headers=hdrs_b,
+                json={
+                    "symbol": "SPY",
+                    "side": "SELL",
+                    "order_type": "MARKET",
+                    "quantity": 1,
+                    "client_order_id": "close-b",
+                    "ai_reason": "Take profit",
+                },
+            ).status_code
+            == 200
+        )
+        audit_stats = client.get("/api/ai/audit", headers=OWNER_AUTH).json()["stats"]
+        assert audit_stats["ai_total"]["realized_pnl_usd"] != 0.0
+
+        # Portfolio reset from $100k -> $10k re-baselines day_start_equity without tripping drawdown circuit
+        assert (
+            client.post("/api/portfolio/reset", headers=OWNER_AUTH, json={"initial_capital": 10000.0}).status_code
+            == 200
+        )
+        st_after_reset = client.get("/api/ai/status", headers=OWNER_AUTH).json()
+        assert st_after_reset["circuit_state"] == "CLOSED"
+        assert st_after_reset["day_start_equity"] == 10000.0

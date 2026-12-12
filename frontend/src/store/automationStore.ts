@@ -36,6 +36,10 @@ export interface BackendTriggerDTO {
   status_reason?: string | null;
   triggered_order_id?: string | null;
   trigger_count?: number;
+  source?: 'human' | 'ai' | string | null;
+  ai_key_id?: string | null;
+  ai_proposal_id?: string | null;
+  ai_reason?: string | null;
   created_at: string | number;
   updated_at: string | number;
   triggered_at?: string | number | null;
@@ -97,6 +101,10 @@ export function mapBackendTrigger(dto: BackendTriggerDTO, existing?: Trigger): T
     failCount: dto.status === 'failed' ? Math.max(1, existing?.failCount ?? 0) : (existing?.failCount ?? 0),
     serverManaged: true,
     triggeredOrderId: dto.triggered_order_id ?? existing?.triggeredOrderId,
+    source: dto.source === 'ai' ? 'ai' : dto.source === 'human' ? 'human' : existing?.source,
+    aiKeyId: dto.ai_key_id ?? existing?.aiKeyId,
+    aiProposalId: dto.ai_proposal_id ?? existing?.aiProposalId,
+    aiReason: dto.ai_reason ?? existing?.aiReason,
   };
 }
 

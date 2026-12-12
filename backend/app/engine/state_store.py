@@ -114,11 +114,19 @@ class JsonStateStore:
             tmp = self.path.with_suffix(f".{os.getpid()}.tmp")
             try:
                 self.directory.mkdir(parents=True, exist_ok=True)
-                with open(tmp, "w", encoding="utf-8") as fh:
-                    json.dump(snapshot, fh, separators=(",", ":"))
-                    fh.flush()
-                    os.fsync(fh.fileno())
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                        json.dump(snapshot, fh, separators=(",", ":"))
+                        fh.flush()
+                        os.fsync(fh.fileno())
+                except Exception:
+                    raise
                 os.replace(tmp, self.path)
+                try:
+                    os.chmod(self.path, 0o600)
+                except OSError:
+                    pass
                 return True
             except OSError as exc:
                 logger.warning("Virtual book save failed at %s: %s", self.path, exc)

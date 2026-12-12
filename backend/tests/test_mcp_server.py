@@ -250,3 +250,115 @@ def test_mcp_protocol_lifecycle_and_tool_execution():
         )["result"]
         assert ro_port["isError"] is True
         assert json.loads(ro_port["content"][0]["text"])["http_status"] == 403
+
+
+def test_mcp_edge_cases_trail_params_traversal_and_http_errors():
+    import httpx
+
+    calls = []
+
+    def stub_caller(method, path, data, extra_headers):
+        calls.append((method, path, data, extra_headers))
+        if path == "/api/fail":
+            raise httpx.ConnectError("connection refused")
+        return 200, {"ok": True, "path": path, "payload": data}
+
+    dispatcher = AiMcpDispatcher(stub_caller)
+
+    # Non-dict JSON-RPC payload / bad params / bad arguments
+    assert dispatcher.handle_jsonrpc([])["error"]["code"] == -32600  # type: ignore[arg-type]
+    bad_params = dispatcher.handle_jsonrpc({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": []})
+    assert bad_params["error"]["code"] == -32602
+    bad_args = dispatcher.handle_jsonrpc(
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "list_orders", "arguments": "bad"}}
+    )
+    assert bad_args["error"]["code"] == -32602
+
+    # Path traversal guards on cancel_my_order
+    for bad_id in ("../triggers/1", "ord/1", "ord\\2", "   ", "a..b"):
+        res = dispatcher.handle_jsonrpc(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": "cancel_my_order", "arguments": {"order_id": bad_id}},
+            }
+        )["result"]
+        assert res["isError"] is True
+    assert len(calls) == 0
+
+    # Trailing-stop fields & trigger TIF/OCO forwarding
+    trail_res = dispatcher.handle_jsonrpc(
+        {
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "propose_or_place_order",
+                "arguments": {
+                    "symbol": "SPY",
+                    "side": "SELL",
+                    "order_type": "TRAILING_STOP",
+                    "quantity": 1,
+                    "trail_value": 2.5,
+                    "trail_type": "percent",
+                    "ai_reason": "Protect upside",
+                    "dry_run": True,
+                },
+            },
+        }
+    )["result"]
+    assert trail_res["isError"] is False
+    assert calls[-1][2]["trail_value"] == 2.5
+    assert calls[-1][2]["trail_type"] == "percent"
+
+    trg_res = dispatcher.handle_jsonrpc(
+        {
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "propose_or_place_trigger",
+                "arguments": {
+                    "symbol": "SPY",
+                    "operator": "gte",
+                    "threshold": 550.0,
+                    "side": "BUY",
+                    "order_type": "MARKET",
+                    "quantity_value": 1,
+                    "time_in_force": "GTC",
+                    "linked_trigger_id": "trg-oco-1",
+                    "ai_reason": "Breakout",
+                },
+            },
+        }
+    )["result"]
+    assert trg_res["isError"] is False
+    assert calls[-1][2]["time_in_force"] == "GTC"
+    assert calls[-1][2]["linked_trigger_id"] == "trg-oco-1"
+
+    # Missing required argument + httpx.HTTPError handled gracefully as isError=True
+    miss_res = dispatcher.handle_jsonrpc(
+        {
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {"name": "get_market_context", "arguments": {}},
+        }
+    )["result"]
+    assert miss_res["isError"] is True
+
+    def failing_caller(method, path, data, extra_headers):
+        raise httpx.ConnectError("upstream down")
+
+    err_disp = AiMcpDispatcher(failing_caller)
+    http_err_res = err_disp.handle_jsonrpc(
+        {
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {"name": "list_orders", "arguments": {}},
+        }
+    )["result"]
+    assert http_err_res["isError"] is True
+    assert "upstream down" in http_err_res["content"][0]["text"]

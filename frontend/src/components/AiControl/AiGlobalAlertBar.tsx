@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { UiIcon } from '../awesome-ui/UiIcon';
 import { useI18n } from '../../i18n';
@@ -10,10 +11,16 @@ export function AiGlobalAlertBar() {
   const status = useAiControlStore((s) => s.status);
   const toggleKillSwitch = useAiControlStore((s) => s.toggleKillSwitch);
   const isActionLoading = useAiControlStore((s) => s.isActionLoading);
+  const [confirmRelease, setConfirmRelease] = useState(false);
+
+  const isKill = Boolean(status?.kill_switch_active);
+
+  useEffect(() => {
+    if (!isKill) setConfirmRelease(false);
+  }, [isKill]);
 
   if (!status) return null;
 
-  const isKill = status.kill_switch_active;
   const isCircuitAlert = status.circuit_state !== 'CLOSED';
   const pendingCount = status.pending_proposals;
 
@@ -45,19 +52,41 @@ export function AiGlobalAlertBar() {
         </span>
       </div>
 
-      <div className="flex items-center gap-2 shrink-0">
-        {isKill && (
-          <button
-            type="button"
-            disabled={isActionLoading}
-            onClick={() => {
-              void toggleKillSwitch({ active: false });
-            }}
-            className={styles.alertBarAction}
-          >
-            {t.aiControl.killSwitchRelease}
-          </button>
-        )}
+      <div className="flex flex-wrap items-center gap-2 shrink-0">
+        {isKill &&
+          (confirmRelease ? (
+            <>
+              <button
+                type="button"
+                disabled={isActionLoading}
+                title={t.aiControl.releaseConfirm}
+                onClick={() => {
+                  setConfirmRelease(false);
+                  void toggleKillSwitch({ active: false });
+                }}
+                className={styles.killBtnRelease}
+              >
+                {t.common.confirm}
+              </button>
+              <button
+                type="button"
+                disabled={isActionLoading}
+                onClick={() => setConfirmRelease(false)}
+                className={styles.alertBarAction}
+              >
+                {t.common.cancel}
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              disabled={isActionLoading}
+              onClick={() => setConfirmRelease(true)}
+              className={styles.alertBarAction}
+            >
+              {t.aiControl.killSwitchRelease}
+            </button>
+          ))}
         {location.pathname !== '/ai' && (
           <Link to="/ai" className={styles.alertBarAction}>
             {isKill ? t.nav.aiControl : t.aiControl.openQueue}

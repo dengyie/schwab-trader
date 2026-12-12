@@ -430,20 +430,67 @@ export const useMarketStore = create<MarketState>()(
                   void useTradingStore.getState().fetchOrders();
                   void useWalletStore.getState().fetchPortfolio();
                 } else if (backendMsg.type === 'AI_PROPOSAL_PENDING' && backendMsg.data) {
+                  const p = backendMsg.data;
                   void import('./aiControlStore').then(({ useAiControlStore }) => {
-                    useAiControlStore.getState().applyWsProposalPending(backendMsg.data);
+                    useAiControlStore.getState().applyWsProposalPending(p);
+                  });
+                  void import('./notificationStore').then(({ useNotificationStore }) => {
+                    const aiT = useI18n.getState().t.aiControl;
+                    useNotificationStore.getState().add({
+                      key: `warning:ai-proposal-${p.proposal_id || Date.now()}`,
+                      type: 'warning',
+                      priority: 'high',
+                      message: `${aiT.openQueue}: ${p.symbol ?? ''} ($${Number(p.estimated_usd ?? 0).toFixed(0)}) — ${p.ai_reason || 'HITL'}`,
+                      duration: 8000,
+                    });
                   });
                 } else if (backendMsg.type === 'AI_PROPOSAL_RESOLVED' && backendMsg.data) {
+                  const evt = backendMsg.data;
                   void import('./aiControlStore').then(({ useAiControlStore }) => {
-                    useAiControlStore.getState().applyWsProposalResolved(backendMsg.data);
+                    useAiControlStore.getState().applyWsProposalResolved(evt);
                   });
+                  if (evt.status === 'EXECUTED') {
+                    void useTradingStore.getState().fetchOrders();
+                    void useWalletStore.getState().fetchPortfolio();
+                    void import('./automationStore').then(({ useAutomationStore }) => {
+                      void useAutomationStore.getState().fetchTriggers();
+                    });
+                  }
                 } else if (backendMsg.type === 'AI_KILL_SWITCH_CHANGED' && backendMsg.data) {
+                  const evt = backendMsg.data;
                   void import('./aiControlStore').then(({ useAiControlStore }) => {
-                    useAiControlStore.getState().applyWsKillSwitch(backendMsg.data);
+                    useAiControlStore.getState().applyWsKillSwitch(evt);
                   });
+                  if (evt.active) {
+                    void import('./notificationStore').then(({ useNotificationStore }) => {
+                      const aiT = useI18n.getState().t.aiControl;
+                      useNotificationStore.getState().add({
+                        key: 'warning:ai-kill-switch',
+                        type: 'error',
+                        priority: 'high',
+                        message: `${aiT.killSwitchActive}${evt.reason ? ` — ${evt.reason}` : ''}`,
+                        duration: 10000,
+                      });
+                    });
+                    void useTradingStore.getState().fetchOrders();
+                    void import('./automationStore').then(({ useAutomationStore }) => {
+                      void useAutomationStore.getState().fetchTriggers();
+                    });
+                  }
                 } else if (backendMsg.type === 'AI_CIRCUIT_OPENED' && backendMsg.data) {
+                  const evt = backendMsg.data;
                   void import('./aiControlStore').then(({ useAiControlStore }) => {
-                    useAiControlStore.getState().applyWsCircuitOpened(backendMsg.data);
+                    useAiControlStore.getState().applyWsCircuitOpened(evt);
+                  });
+                  void import('./notificationStore').then(({ useNotificationStore }) => {
+                    const aiT = useI18n.getState().t.aiControl;
+                    useNotificationStore.getState().add({
+                      key: 'error:ai-circuit-open',
+                      type: 'error',
+                      priority: 'high',
+                      message: `${aiT.circuitOpen}${evt.reason ? `: ${evt.reason}` : ''}`,
+                      duration: 10000,
+                    });
                   });
                 }
                 break;

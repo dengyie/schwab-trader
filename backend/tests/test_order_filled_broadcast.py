@@ -39,10 +39,11 @@ def _sample():
 def _capture(monkeypatch):
     sent = []
 
-    async def fake_broadcast(message):
+    async def fake_broadcast_private(message, *, owner_only=True):
+        assert owner_only is False
         sent.append(message)
 
-    monkeypatch.setattr(main.ws_manager, "broadcast", fake_broadcast)
+    monkeypatch.setattr(main.ws_manager, "broadcast_private", fake_broadcast_private)
     return sent
 
 

@@ -671,10 +671,18 @@ function handleMessage(data: unknown): void {
     return;
   }
 
-  // Backend event whitelist: only types the backend actually emits (main.py
-  // _broadcast_order_filled / _send_portfolio_snapshot). ORDER_UPDATE was once
-  // listed here but no backend code path ever produced it.
-  if (msg.type === 'PORTFOLIO_SNAPSHOT' || msg.type === 'ORDER_FILLED') {
+  // Backend event whitelist: forward all real-time account, order, trigger, and
+  // AI control-plane notifications from backend main.py / ai_guard / trigger_service.
+  const BACKEND_EVENT_TYPES = new Set([
+    'PORTFOLIO_SNAPSHOT',
+    'ORDER_FILLED',
+    'TRIGGER_FIRED',
+    'AI_PROPOSAL_PENDING',
+    'AI_PROPOSAL_RESOLVED',
+    'AI_KILL_SWITCH_CHANGED',
+    'AI_CIRCUIT_OPENED',
+  ]);
+  if (BACKEND_EVENT_TYPES.has(msg.type)) {
     self.postMessage({
       type: 'BACKEND_EVENT',
       payload: msg,

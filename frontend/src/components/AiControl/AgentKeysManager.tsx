@@ -4,14 +4,21 @@ import { EmptyState } from '../awesome-ui/EmptyState';
 import { UiIcon } from '../awesome-ui/UiIcon';
 import { useI18n } from '../../i18n';
 import { useAiControlStore } from '../../store/aiControlStore';
-import type { AgentScope, ExecutionMode } from '../../types/ai';
+import type { AgentScope, AiKeySummary, ExecutionMode } from '../../types/ai';
 import styles from './AiControl.module.css';
 
 const ALL_SCOPES: AgentScope[] = ['market:read', 'portfolio:read', 'trade:propose', 'trade:execute'];
 const ALL_MARKETS = ['US', 'HK', 'JP', 'CN', 'CRYPTO'];
 
+function parseNum(value: string, fallback: number): number {
+  const trimmed = value.trim();
+  if (!trimmed) return fallback;
+  const n = Number(trimmed);
+  return Number.isFinite(n) ? n : fallback;
+}
+
 export function AgentKeysManager() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const keys = useAiControlStore((s) => s.keys);
   const newlyCreatedRawKey = useAiControlStore((s) => s.newlyCreatedRawKey);
   const dismissNewlyCreatedKey = useAiControlStore((s) => s.dismissNewlyCreatedKey);
@@ -20,7 +27,8 @@ export function AgentKeysManager() {
   const revokeKey = useAiControlStore((s) => s.revokeKey);
   const isActionLoading = useAiControlStore((s) => s.isActionLoading);
 
-  const [showCreateForm, setShowCreateForm] = useState(false);
+  const [showForm, setShowForm] = useState(false);
+  const [editingKeyId, setEditingKeyId] = useState<string | null>(null);
   const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -36,12 +44,63 @@ export function AgentKeysManager() {
   const [hitlThresholdUsd, setHitlThresholdUsd] = useState('500');
   const [maxDailyVolumeUsd, setMaxDailyVolumeUsd] = useState('5000');
   const [maxPositionPct, setMaxPositionPct] = useState('0.20');
+  const [maxOpenTriggers, setMaxOpenTriggers] = useState('10');
   const [maxOrdersPerHour, setMaxOrdersPerHour] = useState('20');
   const [cooldownSeconds, setCooldownSeconds] = useState('5');
   const [expiresInDays, setExpiresInDays] = useState('');
   const [allowTriggers, setAllowTriggers] = useState(true);
   const [allowMargin, setAllowMargin] = useState(false);
   const [allowShortSell, setAllowShortSell] = useState(false);
+  const [requireReason, setRequireReason] = useState(true);
+
+  const resetFormDefaults = () => {
+    setEditingKeyId(null);
+    setName('');
+    setDescription('');
+    setScopes(['market:read', 'portfolio:read', 'trade:propose']);
+    setExecutionMode('hitl');
+    setAllowedMarkets(['US', 'CRYPTO']);
+    setAllowedSymbolsText('');
+    setBlockedSymbolsText('');
+    setMaxOrderUsd('1000');
+    setHitlThresholdUsd('500');
+    setMaxDailyVolumeUsd('5000');
+    setMaxPositionPct('0.20');
+    setMaxOpenTriggers('10');
+    setMaxOrdersPerHour('20');
+    setCooldownSeconds('5');
+    setExpiresInDays('');
+    setAllowTriggers(true);
+    setAllowMargin(false);
+    setAllowShortSell(false);
+    setRequireReason(true);
+    setFormError(null);
+  };
+
+  const openEditForm = (k: AiKeySummary) => {
+    setEditingKeyId(k.key_id);
+    setName(k.name);
+    setDescription(k.description || '');
+    setScopes([...k.scopes]);
+    setExecutionMode(k.policy.execution_mode);
+    setAllowedMarkets([...k.policy.allowed_markets]);
+    setAllowedSymbolsText(k.policy.allowed_symbols.join(', '));
+    setBlockedSymbolsText(k.policy.blocked_symbols.join(', '));
+    setMaxOrderUsd(String(k.policy.max_order_usd));
+    setHitlThresholdUsd(String(k.policy.hitl_threshold_usd));
+    setMaxDailyVolumeUsd(String(k.policy.max_daily_volume_usd));
+    setMaxPositionPct(String(k.policy.max_position_pct));
+    setMaxOpenTriggers(String(k.policy.max_open_triggers ?? 10));
+    setMaxOrdersPerHour(String(k.policy.max_orders_per_hour));
+    setCooldownSeconds(String(k.policy.cooldown_seconds));
+    setExpiresInDays('');
+    setAllowTriggers(Boolean(k.policy.allow_triggers));
+    setAllowMargin(Boolean(k.policy.allow_margin));
+    setAllowShortSell(Boolean(k.policy.allow_short_sell));
+    setRequireReason(Boolean(k.policy.require_reason ?? true));
+    setFormError(null);
+    setShowForm(true);
+  };
 
   const toggleScope = (sc: AgentScope) => {
     setScopes((prev) =>
@@ -55,11 +114,11 @@ export function AgentKeysManager() {
     );
   };
 
-  const handleCreate = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
-    if (!name.trim()) {
-      setFormError('Key name is required');
+    if (!editingKeyId && !name.trim()) {
+      setFormError(t.aiControl.keyNameRequired);
       return;
     }
     const splitCsv = (txt: string) =>
@@ -68,31 +127,43 @@ export function AgentKeysManager() {
         .map((s) => s.trim().toUpperCase())
         .filter(Boolean);
 
+    const policyPayload = {
+      execution_mode: executionMode,
+      allowed_markets: allowedMarkets,
+      allowed_symbols: splitCsv(allowedSymbolsText),
+      blocked_symbols: splitCsv(blockedSymbolsText),
+      max_order_usd: parseNum(maxOrderUsd, 1000),
+      hitl_threshold_usd: parseNum(hitlThresholdUsd, 500),
+      max_daily_volume_usd: parseNum(maxDailyVolumeUsd, 5000),
+      max_position_pct: parseNum(maxPositionPct, 0.2),
+      max_open_triggers: Math.max(0, Math.round(parseNum(maxOpenTriggers, 10))),
+      max_orders_per_hour: Math.max(0, Math.round(parseNum(maxOrdersPerHour, 20))),
+      cooldown_seconds: Math.max(0, Math.round(parseNum(cooldownSeconds, 5))),
+      allow_triggers: allowTriggers,
+      allow_margin: allowMargin,
+      allow_short_sell: allowShortSell,
+      require_reason: requireReason,
+    };
+
     try {
-      await createKey({
-        name: name.trim(),
-        description: description.trim(),
-        scopes,
-        expires_in_days: expiresInDays.trim() ? Number(expiresInDays) : null,
-        policy: {
-          execution_mode: executionMode,
-          allowed_markets: allowedMarkets,
-          allowed_symbols: splitCsv(allowedSymbolsText),
-          blocked_symbols: splitCsv(blockedSymbolsText),
-          max_order_usd: Number(maxOrderUsd) || 1000,
-          hitl_threshold_usd: Number(hitlThresholdUsd) || 500,
-          max_daily_volume_usd: Number(maxDailyVolumeUsd) || 5000,
-          max_position_pct: Number(maxPositionPct) || 0.2,
-          max_orders_per_hour: Number(maxOrdersPerHour) || 20,
-          cooldown_seconds: Number(cooldownSeconds) || 0,
-          allow_triggers: allowTriggers,
-          allow_margin: allowMargin,
-          allow_short_sell: allowShortSell,
-        },
-      });
-      setName('');
-      setDescription('');
-      setShowCreateForm(false);
+      if (editingKeyId) {
+        await patchKey(editingKeyId, {
+          name: name.trim() || undefined,
+          description: description.trim(),
+          scopes,
+          policy: policyPayload,
+        });
+      } else {
+        await createKey({
+          name: name.trim(),
+          description: description.trim(),
+          scopes,
+          expires_in_days: expiresInDays.trim() ? Number(expiresInDays) : null,
+          policy: policyPayload,
+        });
+      }
+      resetFormDefaults();
+      setShowForm(false);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : String(err));
     }
@@ -117,26 +188,43 @@ export function AgentKeysManager() {
               {t.aiControl.dismissSecret}
             </button>
           </div>
-          <CodeBlock code={newlyCreatedRawKey.rawKey} filename="X-AI-Key" language="secret" />
+          <CodeBlock
+            code={newlyCreatedRawKey.rawKey}
+            filename="X-AI-Key"
+            language="secret"
+            labels={{
+              copy: t.aiControl.copyCode,
+              copied: t.aiControl.copiedCode,
+              failed: t.aiControl.copyFailed,
+            }}
+          />
         </div>
       )}
 
       <div className="flex items-center justify-between gap-2">
         <div className="text-xs text-[var(--text-tertiary)]">
-          {keys.length} key(s) configured
+          {t.aiControl.keysConfigured.replace('{count}', String(keys.length))}
         </div>
         <button
           type="button"
-          onClick={() => setShowCreateForm((v) => !v)}
+          onClick={() => {
+            if (showForm) {
+              resetFormDefaults();
+              setShowForm(false);
+            } else {
+              resetFormDefaults();
+              setShowForm(true);
+            }
+          }}
           className={styles.btnPrimary}
         >
-          <UiIcon name={showCreateForm ? 'x' : 'plus'} size={14} />
-          {t.aiControl.createKey}
+          <UiIcon name={showForm ? 'x' : 'plus'} size={14} />
+          {showForm ? t.common.cancel : t.aiControl.createKey}
         </button>
       </div>
 
-      {showCreateForm && (
-        <form onSubmit={handleCreate} className={`${styles.panelCard} flex flex-col gap-4`}>
+      {showForm && (
+        <form onSubmit={handleSubmit} className={`${styles.panelCard} flex flex-col gap-4`}>
           {formError && (
             <div className="text-xs text-[var(--color-error)] font-medium">{formError}</div>
           )}
@@ -176,18 +264,20 @@ export function AgentKeysManager() {
                 <option value="dry_run">{t.aiControl.modeDryRun}</option>
               </select>
             </div>
-            <div>
-              <label className={styles.fieldLabel}>{t.aiControl.expiresInDays}</label>
-              <input
-                type="number"
-                min={1}
-                max={3650}
-                value={expiresInDays}
-                onChange={(e) => setExpiresInDays(e.target.value)}
-                placeholder="30"
-                className={styles.input}
-              />
-            </div>
+            {!editingKeyId && (
+              <div>
+                <label className={styles.fieldLabel}>{t.aiControl.expiresInDays}</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={3650}
+                  value={expiresInDays}
+                  onChange={(e) => setExpiresInDays(e.target.value)}
+                  placeholder="30"
+                  className={styles.input}
+                />
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -290,7 +380,17 @@ export function AgentKeysManager() {
               />
             </div>
             <div>
-              <label className={styles.fieldLabel}>Allowed Symbols (CSV)</label>
+              <label className={styles.fieldLabel}>{t.aiControl.maxOpenTriggers}</label>
+              <input
+                type="number"
+                min={0}
+                value={maxOpenTriggers}
+                onChange={(e) => setMaxOpenTriggers(e.target.value)}
+                className={styles.input}
+              />
+            </div>
+            <div>
+              <label className={styles.fieldLabel}>{t.aiControl.allowedSymbolsCsv}</label>
               <input
                 type="text"
                 value={allowedSymbolsText}
@@ -300,7 +400,7 @@ export function AgentKeysManager() {
               />
             </div>
             <div>
-              <label className={styles.fieldLabel}>Blocked Symbols (CSV)</label>
+              <label className={styles.fieldLabel}>{t.aiControl.blockedSymbolsCsv}</label>
               <input
                 type="text"
                 value={blockedSymbolsText}
@@ -336,18 +436,29 @@ export function AgentKeysManager() {
               />
               {t.aiControl.allowShortSell}
             </label>
+            <label className={styles.checkboxLabel}>
+              <input
+                type="checkbox"
+                checked={requireReason}
+                onChange={(e) => setRequireReason(e.target.checked)}
+              />
+              {t.aiControl.requireReason}
+            </label>
           </div>
 
           <div className="flex justify-end gap-2">
             <button
               type="button"
-              onClick={() => setShowCreateForm(false)}
+              onClick={() => {
+                resetFormDefaults();
+                setShowForm(false);
+              }}
               className={styles.btnSecondary}
             >
               {t.common.cancel}
             </button>
             <button type="submit" disabled={isActionLoading} className={styles.btnPrimary}>
-              {t.aiControl.createKey}
+              {editingKeyId ? t.aiControl.saveKeyChanges : t.aiControl.createKey}
             </button>
           </div>
         </form>
@@ -397,6 +508,15 @@ export function AgentKeysManager() {
 
                   {!isRevoked && (
                     <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={isActionLoading}
+                        onClick={() => openEditForm(k)}
+                        className={styles.btnSecondary}
+                      >
+                        <UiIcon name="sliders" size={12} />
+                        {t.aiControl.editKey}
+                      </button>
                       <button
                         type="button"
                         disabled={isActionLoading}
@@ -462,21 +582,21 @@ export function AgentKeysManager() {
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs text-[var(--text-secondary)]">
                   <div>
-                    Max Order: <strong>${k.policy.max_order_usd.toLocaleString()}</strong>
+                    {t.aiControl.maxOrderShort}: <strong>${k.policy.max_order_usd.toLocaleString()}</strong>
                   </div>
                   <div>
-                    HITL Threshold: <strong>${k.policy.hitl_threshold_usd.toLocaleString()}</strong>
+                    {t.aiControl.hitlThresholdShort}: <strong>${k.policy.hitl_threshold_usd.toLocaleString()}</strong>
                   </div>
                   <div>
-                    Daily Usage:{' '}
+                    {t.aiControl.dailyUsageShort}:{' '}
                     <strong>
                       ${k.daily_volume_usd.toFixed(0)} / ${k.policy.max_daily_volume_usd.toFixed(0)}
                     </strong>{' '}
                     ({volPct.toFixed(0)}%)
                   </div>
                   <div>
-                    Rate: <strong>{k.policy.max_orders_per_hour}/hr</strong> ·{' '}
-                    {k.last_used_at ? new Date(k.last_used_at).toLocaleString() : 'Never used'}
+                    {t.aiControl.rateShort}: <strong>{k.policy.max_orders_per_hour}/hr</strong> ·{' '}
+                    {k.last_used_at ? new Date(k.last_used_at).toLocaleString(locale) : t.aiControl.neverUsed}
                   </div>
                 </div>
               </div>

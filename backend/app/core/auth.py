@@ -128,18 +128,27 @@ def session_valid(token: Optional[str]) -> bool:
     return bool(expiry and expiry > time.time())
 
 
-def _client_ip(request: Request) -> str:
+def client_ip_from_headers(headers: Any, fallback_host: Optional[str] = None) -> str:
     # The service binds 127.0.0.1 behind Cloudflare, so the connecting socket
     # is the tunnel, not the visitor; CF's injected header is the real source
     # and only exists for traffic CF actually proxied.
-    cf_ip = request.headers.get("CF-Connecting-IP")
-    if cf_ip:
-        return cf_ip
-    return request.client.host if request.client else "unknown"
+    if headers is not None:
+        cf_ip = headers.get("CF-Connecting-IP") or headers.get("cf-connecting-ip")
+        if cf_ip:
+            return str(cf_ip)
+    return fallback_host or "unknown"
 
 
-def _failures_in_window(ip: str, now: float) -> int:
-    dq = _auth_failures.get(ip)
+def _client_ip(request: Request) -> str:
+    return client_ip_from_headers(request.headers, request.client.host if request.client else None)
+
+
+def _failure_key(ip: str, bucket: str = "owner") -> tuple[str, str]:
+    return (bucket, ip)
+
+
+def _failures_in_window(ip: str, now: float, bucket: str = "owner") -> int:
+    dq = _auth_failures.get(_failure_key(ip, bucket))
     if not dq:
         return 0
     while dq and now - dq[0] > AUTH_FAIL_WINDOW:
@@ -147,20 +156,25 @@ def _failures_in_window(ip: str, now: float) -> int:
     return len(dq)
 
 
-def _record_auth_failure(ip: str) -> None:
+def is_rate_limited(ip: str, bucket: str = "owner") -> bool:
+    now = time.time()
     with _auth_failures_lock:
-        dq = _auth_failures.setdefault(ip, collections.deque())
+        return _failures_in_window(ip, now, bucket) >= AUTH_FAIL_LIMIT
+
+
+def _record_auth_failure(ip: str, bucket: str = "owner") -> None:
+    key = _failure_key(ip, bucket)
+    with _auth_failures_lock:
+        dq = _auth_failures.setdefault(key, collections.deque())
         dq.append(time.time())
-        # Keep the table bounded: an attacker spoofing many IPs (each behind
-        # CF, so this is mostly theoretical) must not grow it without end.
         if len(_auth_failures) > AUTH_PENALTY_IPS:
             oldest = min(_auth_failures, key=lambda k: _auth_failures[k][-1] if _auth_failures[k] else 0.0)
             _auth_failures.pop(oldest, None)
 
 
-def _clear_auth_failures(ip: str) -> None:
+def _clear_auth_failures(ip: str, bucket: str = "owner") -> None:
     with _auth_failures_lock:
-        dq = _auth_failures.get(ip)
+        dq = _auth_failures.get(_failure_key(ip, bucket))
         if dq:
             dq.clear()
 
@@ -258,10 +272,14 @@ def require_auth(
 ) -> AuthPrincipal:
     """FastAPI dependency guarding every account-facing route."""
     ip = _client_ip(request)
-    now = time.time()
-    with _auth_failures_lock:
-        recent = _failures_in_window(ip, now)
-    if recent >= AUTH_FAIL_LIMIT:
+    bearer = _extract_bearer(authorization)
+    is_agent_attempt = bool(
+        x_ai_key
+        or is_agent_key_token(x_auth_token)
+        or is_agent_key_token(bearer)
+    )
+    bucket = "agent" if is_agent_attempt else "owner"
+    if is_rate_limited(ip, bucket):
         raise HTTPException(
             status_code=429,
             detail="Too many failed auth attempts; retry later",
@@ -276,13 +294,13 @@ def require_auth(
         request, x_auth_token, x_ai_key, authorization
     )
     if principal is not None:
-        _clear_auth_failures(ip)
+        _clear_auth_failures(ip, "agent" if principal.role == "agent" else "owner")
         return principal
 
     if forbidden_reason is not None:
         raise HTTPException(status_code=403, detail=forbidden_reason)
 
-    _record_auth_failure(ip)
+    _record_auth_failure(ip, bucket)
     raise HTTPException(
         status_code=401,
         detail="Unauthorized",

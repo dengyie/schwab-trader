@@ -26,7 +26,9 @@ export function AuditAndAttributionPanel() {
   return (
     <div className="flex flex-col gap-4">
       <div className={styles.safetyGrid}>
-        <SpotlightGlareCard className={styles.panelCard}>
+        <SpotlightGlareCard
+          className={`${styles.panelCard} !bg-[var(--surface-primary)] !border-[var(--border-primary)] !text-[var(--text-primary)]`}
+        >
           <div className="text-xs text-[var(--text-tertiary)]">{t.aiControl.attributionHuman}</div>
           <div className="text-lg font-bold text-[var(--text-primary)] mt-1 tabular-nums">
             ${human.volume_usd.toFixed(2)}{' '}
@@ -44,7 +46,9 @@ export function AuditAndAttributionPanel() {
           </div>
         </SpotlightGlareCard>
 
-        <SpotlightGlareCard className={styles.panelCard}>
+        <SpotlightGlareCard
+          className={`${styles.panelCard} !bg-[var(--surface-primary)] !border-[var(--border-primary)] !text-[var(--text-primary)]`}
+        >
           <div className="text-xs text-[var(--text-tertiary)]">{t.aiControl.attributionAi}</div>
           <div className="text-lg font-bold text-[var(--text-primary)] mt-1 tabular-nums">
             ${aiTotal.volume_usd.toFixed(2)}{' '}
@@ -110,57 +114,91 @@ export function AuditAndAttributionPanel() {
           <EmptyState icon="clock" title={t.aiControl.noAuditEvents} />
         </div>
       ) : (
-        <div className={styles.tableWrap}>
-          <table className={styles.table}>
-            <thead>
-              <tr>
-                <th>{t.aiControl.auditTime}</th>
-                <th>{t.aiControl.auditActor}</th>
-                <th>{t.aiControl.auditAction}</th>
-                <th>{t.aiControl.auditSymbol}</th>
-                <th>{t.aiControl.auditNotional}</th>
-                <th>{t.aiControl.auditOutcome}</th>
-                <th>{t.aiControl.auditDetail}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {auditEvents.map((ev) => (
-                <tr key={ev.id}>
-                  <td className="tabular-nums text-[var(--text-tertiary)]">
+        <>
+          <div className="flex flex-col gap-2 md:hidden">
+            {auditEvents.map((ev) => (
+              <div key={ev.id} className={styles.panelCard}>
+                <div className={styles.metaRow}>
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="font-mono font-semibold text-[var(--text-primary)]">{ev.action}</span>
+                    {ev.symbol && <span className="font-semibold text-[var(--text-primary)]">{ev.symbol}</span>}
+                  </div>
+                  <span className={`${styles.badge} ${outcomeClass(ev.outcome)}`}>{ev.outcome}</span>
+                </div>
+                <div className="flex flex-wrap justify-between gap-2 text-[11px] text-[var(--text-tertiary)] mt-1.5">
+                  <span>
+                    {ev.actor_role}
+                    {ev.key_prefix ? ` (${ev.key_prefix})` : ''}
+                  </span>
+                  <span className="tabular-nums">
+                    {ev.notional_usd != null ? `$${ev.notional_usd.toFixed(2)} · ` : ''}
                     {new Date(ev.created_at).toLocaleString()}
-                  </td>
-                  <td>
-                    <span className="font-mono">{ev.actor_role}</span>
-                    {ev.key_prefix && (
-                      <div className="text-[10px] text-[var(--text-tertiary)]">{ev.key_prefix}</div>
-                    )}
-                  </td>
-                  <td className="font-mono">{ev.action}</td>
-                  <td>
-                    {ev.symbol || '—'}
-                    {ev.market ? ` (${ev.market})` : ''}
-                  </td>
-                  <td className="tabular-nums">
-                    {ev.notional_usd != null ? `$${ev.notional_usd.toFixed(2)}` : '—'}
-                  </td>
-                  <td>
-                    <span className={`${styles.badge} ${outcomeClass(ev.outcome)}`}>
-                      {ev.outcome}
-                    </span>
-                  </td>
-                  <td className={styles.detailCell}>
+                  </span>
+                </div>
+                {(ev.block_code || ev.reason_text) && (
+                  <div className="text-xs text-[var(--text-secondary)] mt-2 break-words">
                     {ev.block_code && (
-                      <span className="font-mono text-[var(--color-error)] mr-1.5">
-                        [{ev.block_code}]
-                      </span>
+                      <span className="font-mono text-[var(--color-error)] mr-1.5">[{ev.block_code}]</span>
                     )}
                     {ev.reason_text || '—'}
-                  </td>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <div className={`${styles.tableWrap} hidden md:block`}>
+            <table className={styles.table}>
+              <thead>
+                <tr>
+                  <th>{t.aiControl.auditTime}</th>
+                  <th>{t.aiControl.auditActor}</th>
+                  <th>{t.aiControl.auditAction}</th>
+                  <th>{t.aiControl.auditSymbol}</th>
+                  <th>{t.aiControl.auditNotional}</th>
+                  <th>{t.aiControl.auditOutcome}</th>
+                  <th>{t.aiControl.auditDetail}</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {auditEvents.map((ev) => (
+                  <tr key={ev.id}>
+                    <td className="tabular-nums text-[var(--text-tertiary)]">
+                      {new Date(ev.created_at).toLocaleString()}
+                    </td>
+                    <td>
+                      <span className="font-mono">{ev.actor_role}</span>
+                      {ev.key_prefix && (
+                        <div className="text-[10px] text-[var(--text-tertiary)]">{ev.key_prefix}</div>
+                      )}
+                    </td>
+                    <td className="font-mono">{ev.action}</td>
+                    <td>
+                      {ev.symbol || '—'}
+                      {ev.market ? ` (${ev.market})` : ''}
+                    </td>
+                    <td className="tabular-nums">
+                      {ev.notional_usd != null ? `$${ev.notional_usd.toFixed(2)}` : '—'}
+                    </td>
+                    <td>
+                      <span className={`${styles.badge} ${outcomeClass(ev.outcome)}`}>
+                        {ev.outcome}
+                      </span>
+                    </td>
+                    <td className={styles.detailCell}>
+                      {ev.block_code && (
+                        <span className="font-mono text-[var(--color-error)] mr-1.5">
+                          [{ev.block_code}]
+                        </span>
+                      )}
+                      {ev.reason_text || '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
     </div>
   );

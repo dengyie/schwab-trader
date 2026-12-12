@@ -92,6 +92,7 @@ class Trade(BaseModel):
     currency: str = "USD"
     # USD per unit of the traded currency at execution time.
     fx_rate: float = 1.0
+    realized_pnl: float = 0.0
     source: Literal["human", "ai"] = "human"
     ai_key_id: Optional[str] = None
     ai_proposal_id: Optional[str] = None

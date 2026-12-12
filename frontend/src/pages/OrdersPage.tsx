@@ -353,6 +353,7 @@ function OrderDetailDrawer({
   onClose: () => void;
   locale?: string;
 }) {
+  const { t } = useI18n();
   if (!order) return null;
   
   const status = getStatusConfig(order.status);
@@ -466,6 +467,39 @@ function OrderDetailDrawer({
                   </div>
                 ))}
               </div>
+            </div>
+          )}
+
+          {/* AI Attribution */}
+          {(order.source === 'ai' || order.aiKeyId || order.aiProposalId || order.aiReason) && (
+            <div className={styles.detailSection}>
+              <h4 className={styles.sectionTitle}>{t.aiControl.aiAttributionSection}</h4>
+              <div className={styles.detailRow}>
+                <span className={styles.detailLabel}>{t.aiControl.sourceLabel}</span>
+                <span className={styles.detailValue}>
+                  {order.source === 'ai' ? t.aiControl.sourceAiOnly : t.aiControl.sourceHumanOnly}
+                </span>
+              </div>
+              {order.aiKeyId && (
+                <div className={styles.detailRow}>
+                  <span className={styles.detailLabel}>{t.aiControl.aiKeyIdLabel}</span>
+                  <span className={`${styles.detailValue} font-mono text-xs`}>{order.aiKeyId}</span>
+                </div>
+              )}
+              {order.aiProposalId && (
+                <div className={styles.detailRow}>
+                  <span className={styles.detailLabel}>{t.aiControl.aiProposalIdLabel}</span>
+                  <span className={`${styles.detailValue} font-mono text-xs`}>{order.aiProposalId}</span>
+                </div>
+              )}
+              {order.aiReason && (
+                <div className={styles.detailRow}>
+                  <span className={styles.detailLabel}>{t.aiControl.aiReasonLabel}</span>
+                  <span className={styles.detailValue} style={{ maxWidth: 240, textAlign: 'right', whiteSpace: 'normal' }}>
+                    {order.aiReason}
+                  </span>
+                </div>
+              )}
             </div>
           )}
 
@@ -670,6 +704,7 @@ export function OrdersPage() {
   const [timeFilter, setTimeFilter] = useState<TimeFilter>('all');
   const [symbolFilter, setSymbolFilter] = useState<string>('all');
   const [sideFilter, setSideFilter] = useState<'all' | 'buy' | 'sell'>('all');
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'ai' | 'human'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedOrder, setSelectedOrder] = useState<PaperOrder | null>(null);
 
@@ -687,6 +722,11 @@ export function OrdersPage() {
     return timestamp > now - days * 24 * 60 * 60 * 1000;
   }, [timeFilter]);
 
+  const matchesSource = useCallback((o: PaperOrder) => {
+    if (sourceFilter === 'all') return true;
+    return sourceFilter === 'ai' ? o.source === 'ai' : o.source !== 'ai';
+  }, [sourceFilter]);
+
   // 分类订单
   const openOrders = useMemo(() => 
     orders.filter(o => 
@@ -694,9 +734,10 @@ export function OrdersPage() {
       filterByTime(o.createdAt) &&
       (symbolFilter === 'all' || o.symbol === symbolFilter) &&
       (sideFilter === 'all' || o.side === sideFilter) &&
+      matchesSource(o) &&
       (searchQuery === '' || o.symbol.toLowerCase().includes(searchQuery.toLowerCase()))
     ).sort((a, b) => b.createdAt - a.createdAt)
-  , [orders, filterByTime, symbolFilter, sideFilter, searchQuery]);
+  , [orders, filterByTime, symbolFilter, sideFilter, matchesSource, searchQuery]);
   
   const historyOrders = useMemo(() => 
     orders.filter(o => 
@@ -704,9 +745,10 @@ export function OrdersPage() {
       filterByTime(o.updatedAt) &&
       (symbolFilter === 'all' || o.symbol === symbolFilter) &&
       (sideFilter === 'all' || o.side === sideFilter) &&
+      matchesSource(o) &&
       (searchQuery === '' || o.symbol.toLowerCase().includes(searchQuery.toLowerCase()))
     ).sort((a, b) => b.updatedAt - a.updatedAt)
-  , [orders, filterByTime, symbolFilter, sideFilter, searchQuery]);
+  , [orders, filterByTime, symbolFilter, sideFilter, matchesSource, searchQuery]);
   
   // 所有成交记录
   const allTrades = useMemo(() => 
@@ -715,11 +757,12 @@ export function OrdersPage() {
         o.fills.length > 0 &&
         (symbolFilter === 'all' || o.symbol === symbolFilter) &&
         (sideFilter === 'all' || o.side === sideFilter) &&
+        matchesSource(o) &&
         (searchQuery === '' || o.symbol.toLowerCase().includes(searchQuery.toLowerCase()))
       )
       .flatMap(order => order.fills.filter(fill => filterByTime(fill.time)).map(fill => ({ fill, order })))
       .sort((a, b) => b.fill.time - a.fill.time)
-  , [orders, filterByTime, symbolFilter, sideFilter, searchQuery]);
+  , [orders, filterByTime, symbolFilter, sideFilter, matchesSource, searchQuery]);
 
   // 唯一交易对列表
   const uniqueSymbols = useMemo(() => 
@@ -798,6 +841,7 @@ export function OrdersPage() {
   const handleExportCsv = useCallback(() => {
     const header = [
       'clientOrderId', 'backendId', 'symbol', 'side', 'type', 'status',
+      'source', 'aiKeyId', 'aiProposalId', 'aiReason',
       'quantity', 'price', 'avgPrice', 'filledQty', 'createdAt',
     ];
     const escapeCell = (value: unknown): string =>
@@ -809,6 +853,10 @@ export function OrdersPage() {
       o.side,
       o.type,
       o.status,
+      o.source ?? 'human',
+      o.aiKeyId ?? '',
+      o.aiProposalId ?? '',
+      o.aiReason ?? '',
       o.quantity,
       o.price ?? '',
       o.avgPrice ?? '',
@@ -973,6 +1021,17 @@ export function OrdersPage() {
               <option value="all">All Sides</option>
               <option value="buy">Buy Only</option>
               <option value="sell">Sell Only</option>
+            </select>
+
+            <select
+              className={styles.filterSelect}
+              value={sourceFilter}
+              onChange={(e) => setSourceFilter(e.target.value as any)}
+              aria-label={_t.aiControl.sourceLabel}
+            >
+              <option value="all">{_t.aiControl.sourceAll}</option>
+              <option value="ai">{_t.aiControl.sourceAiOnly}</option>
+              <option value="human">{_t.aiControl.sourceHumanOnly}</option>
             </select>
 
             <div className={styles.timeFilters}>

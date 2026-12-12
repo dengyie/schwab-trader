@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { hasToken, clearToken, verifyToken, probeSession, destroySession, getToken } from '../services/apiClient';
+import { hasToken, clearToken, verifyToken, probeSessionStatus, destroySession, getToken } from '../services/apiClient';
 
 export interface User {
   id: string;
@@ -158,16 +158,16 @@ export const useAuthStore = create<AuthState>()(
           }
         }
         if (get().isAuthenticated) {
-          const live = await probeSession();
-          if (!live) {
-            // probeSession's 401 already fired the unauthorized event.
+          const probe = await probeSessionStatus();
+          if (probe === 'unauthorized') {
+            // probeSessionStatus's 401 already fired schwab:unauthorized.
             set({ isAuthenticated: false });
-          } else {
+          } else if (probe === 'live') {
             void import('./automationStore').then(({ useAutomationStore }) => {
               void useAutomationStore.getState().fetchTriggers();
             });
             void import('./aiControlStore').then(({ useAiControlStore }) => {
-              void useAiControlStore.getState().fetchStatus();
+              void useAiControlStore.getState().fetchStatus({ silent: true });
             });
           }
         }

@@ -43,24 +43,24 @@ LOG_FORMAT = "%(levelname)s [%(name)s] %(message)s"
 
 
 class _RedactWsQueryFilter(logging.Filter):
-    """Keep the legacy ``?token=`` out of uvicorn's access records.
-
-    uvicorn logs each WebSocket handshake from the protocol layer, which holds
-    its own copy of the scope: no ASGI middleware can see that call. The only
-    interception point that works is the LogRecord itself, so this filter
-    strips the query string from the request path before a handler formats it.
-    """
+    """Strip sensitive query strings (``?token=...``) from WebSocket & HTTP access logs."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        if not record.args or "WebSocket" not in str(record.msg):
+        if not record.args or not isinstance(record.args, tuple):
             return True
-        args = tuple(record.args)
-        if len(args) < 2 or not isinstance(args[1], str):
-            return True
-        path = args[1]
-        clean = path.split("?", 1)[0]
-        if clean != path:
-            record.args = (args[0], clean) + args[2:]
+        args = record.args
+        # uvicorn WebSocket line: ("%s - WebSocket %s", client, path) -> args[1]
+        # uvicorn HTTP access line: ('%s - "%s %s HTTP/%s" %d', client, method, path, ver, code) -> args[2]
+        idx = -1
+        if "WebSocket" in str(record.msg) and len(args) >= 2 and isinstance(args[1], str):
+            idx = 1
+        elif len(args) >= 3 and isinstance(args[2], str) and "token=" in args[2]:
+            idx = 2
+        if idx >= 0:
+            path = args[idx]
+            clean = path.split("?", 1)[0]
+            if clean != path:
+                record.args = args[:idx] + (clean,) + args[idx + 1 :]
         return True
 
 
@@ -68,41 +68,51 @@ _AGENT_KEY_SECRET_RE = re.compile(r"stk_agent_[0-9a-fA-F]+\.[A-Za-z0-9_-]+")
 
 
 class _RedactAgentKeyFilter(logging.Filter):
-    """Mask raw scoped Agent API keys before any log record emits."""
+    """Mask raw scoped Agent API keys across handlers, args (tuple/dict), and exc_text."""
+
+    @staticmethod
+    def _scrub(val: object) -> object:
+        if isinstance(val, str):
+            return _AGENT_KEY_SECRET_RE.sub("stk_agent_[REDACTED]", val)
+        s = str(val)
+        if "stk_agent_" in s:
+            return _AGENT_KEY_SECRET_RE.sub("stk_agent_[REDACTED]", s)
+        return val
 
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.msg, str) and "stk_agent_" in record.msg:
             record.msg = _AGENT_KEY_SECRET_RE.sub("stk_agent_[REDACTED]", record.msg)
-        if record.args and isinstance(record.args, tuple):
-            cleaned = []
-            changed = False
-            for a in record.args:
-                if isinstance(a, str) and "stk_agent_" in a:
-                    cleaned.append(_AGENT_KEY_SECRET_RE.sub("stk_agent_[REDACTED]", a))
-                    changed = True
-                else:
-                    cleaned.append(a)
-            if changed:
+        if record.args:
+            if isinstance(record.args, tuple):
+                cleaned = [self._scrub(a) for a in record.args]
                 record.args = tuple(cleaned)
+            elif isinstance(record.args, dict):
+                record.args = {k: self._scrub(v) for k, v in record.args.items()}
+        if record.exc_text and "stk_agent_" in record.exc_text:
+            record.exc_text = _AGENT_KEY_SECRET_RE.sub("stk_agent_[REDACTED]", record.exc_text)
         return True
 
 
-for _log_name in ("", "uvicorn", "uvicorn.error", "uvicorn.access"):
-    _lg = logging.getLogger(_log_name)
-    if not any(isinstance(f, _RedactAgentKeyFilter) for f in _lg.filters):
-        _lg.addFilter(_RedactAgentKeyFilter())
+def _install_log_filters() -> None:
+    """Attach redaction filters to all active handlers so child loggers cannot bypass."""
+    for log_name in ("", "uvicorn", "uvicorn.error", "uvicorn.access"):
+        lg = logging.getLogger(log_name)
+        for h in lg.handlers:
+            if not any(isinstance(f, _RedactAgentKeyFilter) for f in h.filters):
+                h.addFilter(_RedactAgentKeyFilter())
+            if log_name in ("uvicorn.error", "uvicorn.access") and not any(
+                isinstance(f, _RedactWsQueryFilter) for f in h.filters
+            ):
+                h.addFilter(_RedactWsQueryFilter())
+        if not any(isinstance(f, _RedactAgentKeyFilter) for f in lg.filters):
+            lg.addFilter(_RedactAgentKeyFilter())
+
+
+_install_log_filters()
 
 
 def _configure_logging() -> None:
-    """Make app loggers reach journald.
-
-    uvicorn only configures its own ``uvicorn.*`` loggers, so the root logger
-    keeps no handler and stdlib emits nothing below WARNING: every
-    ``logger.info`` in this app was silently dropped in production.
-
-    Called at import time so the virtual-book restore (which runs while this
-    module is built) is visible, and again from the lifespan; it is idempotent.
-    """
+    """Make app loggers reach journald and ensure handler redaction filters stay mounted."""
     level = os.getenv("LOG_LEVEL", "INFO").upper()
     root = logging.getLogger()
     if not root.handlers:
@@ -111,11 +121,13 @@ def _configure_logging() -> None:
         root.addHandler(handler)
     root.setLevel(level)
 
-    # uvicorn logs WebSocket handshakes from its protocol layer, so the app
-    # scope cannot be scrubbed; filter the record instead.
     uvicorn_error = logging.getLogger("uvicorn.error")
     if not any(isinstance(f, _RedactWsQueryFilter) for f in uvicorn_error.filters):
         uvicorn_error.addFilter(_RedactWsQueryFilter())
+    uvicorn_access = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, _RedactWsQueryFilter) for f in uvicorn_access.filters):
+        uvicorn_access.addFilter(_RedactWsQueryFilter())
+    _install_log_filters()
 
 
 _configure_logging()
@@ -213,7 +225,7 @@ ws_manager = WebSocketManager()
 
 
 def _on_ai_control_event(event_type: str, data: dict) -> None:
-    if not ws_manager.has_subscribers():
+    if not ws_manager.has_authenticated_clients():
         return
     _schedule_coro(
         ws_manager.broadcast_private(
@@ -230,7 +242,7 @@ def _trigger_pre_execute_guard(trg) -> str | None:
     try:
         portfolio = broker.get_portfolio()
     except Exception:
-        portfolio = None
+        return "Blocked at fire time: broker portfolio unavailable"
     try:
         quote = feed.get_latest_quote(trg.symbol)
     except Exception:
@@ -324,12 +336,13 @@ async def _broadcast_order_filled(trade: Trade, order: Order) -> None:
     # client treats holdings as unknown, never as an emptied account (the REST
     # route answers 503 for the same reason). The client refetches on every
     # fill anyway, so the next snapshot it can read is the authoritative one.
-    await ws_manager.broadcast(payload)
+    await ws_manager.broadcast_private(payload, owner_only=False)
 
 
 async def _on_fill_async(trade: Trade, order: Order) -> None:
     try:
-        ai_guard.sync_daily_equity_baseline(broker.get_portfolio())
+        p = await asyncio.to_thread(broker.get_portfolio)
+        ai_guard.sync_daily_equity_baseline(p)
     except Exception:
         pass
     await _broadcast_order_filled(trade, order)
@@ -418,14 +431,14 @@ def on_trigger_fired(trigger, order: Order | None) -> None:
             )
         except Exception:
             pass
-    if not ws_manager.has_subscribers():
+    if not ws_manager.has_authenticated_clients():
         return
     payload = {
         "type": "TRIGGER_FIRED",
         "data": trigger.model_dump(mode="json"),
         "order": order.model_dump(mode="json") if order is not None else None,
     }
-    _schedule_coro(ws_manager.broadcast(payload))
+    _schedule_coro(ws_manager.broadcast_private(payload, owner_only=False))
 
 
 # Register callbacks
@@ -646,31 +659,44 @@ async def websocket_endpoint(websocket: WebSocket):
         # accept() itself failed; nothing was registered, so nothing to clean up.
         return
 
+    if not settings.admin_token:
+        await ws_manager.close(websocket, code=4403, reason="Server auth not configured")
+        return
+
+    client_ip = _auth.client_ip_from_headers(
+        websocket.headers, websocket.client.host if websocket.client else None
+    )
     principal_role = "owner"
     principal_key_id: str | None = None
     can_portfolio = True
 
-    def _verify_ws_credential(tok: str | None) -> tuple[bool, int, str, str, str | None, bool]:
+    async def _verify_ws_credential(tok: str | None) -> tuple[bool, int, str, str, str | None, bool]:
         if not tok:
             return False, 4401, "unauthorized", "owner", None, False
+        bucket = "agent" if is_agent_key_token(tok) else "owner"
+        if _auth.is_rate_limited(client_ip, bucket):
+            return False, 4429, "Too many failed auth attempts", bucket, None, False
         if token_matches(tok):
+            _auth._clear_auth_failures(client_ip, "owner")
             return True, 0, "", "owner", None, True
         if is_agent_key_token(tok):
-            host = websocket.client.host if websocket.client else None
-            rec, err = ai_key_store.verify_key(tok, client_ip=host)
+            rec, err = await asyncio.to_thread(ai_key_store.verify_key, tok, client_ip)
             if rec is None:
                 if err:
                     return False, 4403, err, "agent", None, False
+                _auth._record_auth_failure(client_ip, "agent")
                 return False, 4401, "unauthorized", "agent", None, False
+            _auth._clear_auth_failures(client_ip, "agent")
             if "market:read" not in rec.scopes:
                 return False, 4403, "Missing scope: market:read", "agent", rec.key_id, False
             return True, 0, "", "agent", rec.key_id, ("portfolio:read" in rec.scopes)
+        _auth._record_auth_failure(client_ip, "owner")
         return False, 4401, "unauthorized", "owner", None, False
 
     query_token = websocket.query_params.get("token")
     authenticated = False
     if query_token:
-        ok, code, reason, principal_role, principal_key_id, can_portfolio = _verify_ws_credential(query_token)
+        ok, code, reason, principal_role, principal_key_id, can_portfolio = await _verify_ws_credential(query_token)
         if not ok:
             logger.warning("WebSocket rejected: invalid query token (%s)", reason)
             await ws_manager.close(websocket, code=code, reason=reason)
@@ -679,9 +705,14 @@ async def websocket_endpoint(websocket: WebSocket):
 
     # Credential source for the log line; the session cookie is the
     # browser's normal path (same-origin handshake carries it automatically,
-    # 2026-11-16 token upgrade).
+    # 2026-11-16 token upgrade). Reject mismatched cross-origin CSWSH cookies.
     auth_via = "query" if authenticated else None
+    ws_origin = websocket.headers.get("origin")
     if not authenticated and _auth.session_valid(websocket.cookies.get(_auth.SESSION_COOKIE)):
+        if ws_origin and ws_origin not in settings.allowed_origins:
+            logger.warning("WebSocket cookie rejected from disallowed Origin %s", ws_origin)
+            await ws_manager.close(websocket, code=4403, reason="Forbidden origin")
+            return
         authenticated = True
         auth_via = "cookie"
 
@@ -695,10 +726,11 @@ async def websocket_endpoint(websocket: WebSocket):
         except Exception:
             first = None
         if not (isinstance(first, dict) and first.get("action") == "AUTH"):
+            _auth._record_auth_failure(client_ip, "owner")
             logger.warning("WebSocket rejected: missing or invalid AUTH frame")
             await ws_manager.close(websocket, code=4401, reason="unauthorized")
             return
-        ok, code, reason, principal_role, principal_key_id, can_portfolio = _verify_ws_credential(first.get("token"))
+        ok, code, reason, principal_role, principal_key_id, can_portfolio = await _verify_ws_credential(first.get("token"))
         if not ok:
             logger.warning("WebSocket rejected: invalid AUTH credential (%s)", reason)
             await ws_manager.close(websocket, code=code, reason=reason)

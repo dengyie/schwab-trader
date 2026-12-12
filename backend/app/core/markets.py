@@ -689,9 +689,15 @@ def validate_order(
         raise ValueError("LIMIT orders require a positive price")
     if type_u == "STOP" and (stop_price is None or stop_price <= 0):
         raise ValueError("STOP orders require a positive stop price")
+    if type_u in ("MARKET", "TRAILING_STOP") and stop_price is not None and stop_price > 0:
+        raise ValueError(f"{type_u} orders must not specify stop_price")
+    if type_u == "MARKET" and price is not None and price > 0:
+        raise ValueError("MARKET orders must not specify limit price")
 
     for candidate_price in (price, stop_price):
-        if candidate_price is not None and candidate_price > 0:
+        if candidate_price is not None:
+            if not math.isfinite(float(candidate_price)) or float(candidate_price) <= 0:
+                raise ValueError("Order prices must be finite positive numbers")
             tick = tick_size_for(market, candidate_price)
             steps = candidate_price / tick
             if abs(steps - round(steps)) > 1e-6:

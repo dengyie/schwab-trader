@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { UiIcon } from '../components/awesome-ui/UiIcon';
+import { ErrorBoundary } from '../components/ErrorBoundary';
 import {
   AgentKeysManager,
   AiSafetyBanner,
@@ -21,6 +22,7 @@ export function AiControlPage() {
   const status = useAiControlStore((s) => s.status);
   const isLoading = useAiControlStore((s) => s.isLoading);
   const error = useAiControlStore((s) => s.error);
+  const clearError = useAiControlStore((s) => s.clearError);
 
   useEffect(() => {
     void fetchAll();
@@ -53,8 +55,15 @@ export function AiControlPage() {
         </header>
 
         {error && (
-          <div className={controlStyles.driftAlert}>
+          <div className={controlStyles.driftAlert} role="alert">
             <span>{error}</span>
+            <button
+              type="button"
+              onClick={clearError}
+              className={controlStyles.btnSecondary}
+            >
+              {t.aiControl.dismissError}
+            </button>
           </div>
         )}
 
@@ -104,10 +113,12 @@ export function AiControlPage() {
           </button>
         </nav>
 
-        {activeTab === 'proposals' && <ProposalApprovalQueue />}
-        {activeTab === 'keys' && <AgentKeysManager />}
-        {activeTab === 'audit' && <AuditAndAttributionPanel />}
-        {activeTab === 'policy' && <GlobalPolicyAndMcpPanel />}
+        <ErrorBoundary name={`AiControl-${activeTab}`}>
+          {activeTab === 'proposals' && <ProposalApprovalQueue />}
+          {activeTab === 'keys' && <AgentKeysManager />}
+          {activeTab === 'audit' && <AuditAndAttributionPanel />}
+          {activeTab === 'policy' && <GlobalPolicyAndMcpPanel />}
+        </ErrorBoundary>
       </div>
     </div>
   );

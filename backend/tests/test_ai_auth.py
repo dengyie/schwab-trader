@@ -124,18 +124,24 @@ def test_auth_dependencies_enforce_owner_and_scopes(tmp_path):
         assert r_admin.status_code == 200
         assert r_admin.json()["role"] == "owner"
 
-        # Invalid agent key guesses trigger 401 and count toward 429 rate limit
+        # Invalid agent key guesses trigger 401 and throttle subsequent agent attempts with 429
+        # without letting an agent DoS owner credentials on the same IP.
         for _ in range(auth.AUTH_FAIL_LIMIT):
             miss = client.get(
                 "/market",
                 headers={"X-AI-Key": "stk_agent_12345678.wrongsecret999999999", "CF-Connecting-IP": "9.9.9.9"},
             )
             assert miss.status_code == 401
-        throttled = client.get(
+        throttled_agent = client.get(
+            "/market",
+            headers={"X-AI-Key": raw_key, "CF-Connecting-IP": "9.9.9.9"},
+        )
+        assert throttled_agent.status_code == 429
+        owner_ok = client.get(
             "/market",
             headers={"X-Auth-Token": "owner-secret-token", "CF-Connecting-IP": "9.9.9.9"},
         )
-        assert throttled.status_code == 429
+        assert owner_ok.status_code == 200
     finally:
         auth.init_ai_key_store(prev_store)
         auth.clear_auth_failures_for_test()
@@ -209,3 +215,62 @@ def test_ai_audit_store_proposals_usage_and_attribution(tmp_path):
         assert summary.ai_total.realized_pnl_usd == 42.5
     finally:
         audit.close()
+
+
+def test_agent_log_redaction_filter_and_store_rollback(tmp_path, monkeypatch):
+    import logging
+    from app.main import _RedactAgentKeyFilter
+
+    flt = _RedactAgentKeyFilter()
+    secret = "stk_agent_deadbeef.SuperSecretValue123"
+    record = logging.LogRecord(
+        name="app.sub.child",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=1,
+        msg=f"auth={secret} token=%s",
+        args=(secret,),
+        exc_info=None,
+    )
+    record.exc_text = f"RuntimeError: leaked {secret}"
+    assert flt.filter(record) is True
+    assert secret not in record.msg
+    assert "stk_agent_[REDACTED]" in record.msg
+    assert secret not in str(record.args)
+    assert secret not in (record.exc_text or "")
+
+    dict_rec = logging.LogRecord(
+        name="app.sub",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=1,
+        msg="key=%(k)s",
+        args=None,
+        exc_info=None,
+    )
+    dict_rec.args = {"k": secret}
+    assert flt.filter(dict_rec) is True
+    assert dict_rec.args["k"] == "stk_agent_[REDACTED]"
+
+    # Persistence rollback test on AiKeyStore
+    old_token = settings.admin_token
+    settings.admin_token = "test-rollback-secret"
+    try:
+        store = AiKeyStore(str(tmp_path))
+        rec, _ = store.create_key(AiKeyCreateRequest(name="ok", scopes=["market:read"]))
+        monkeypatch.setattr(store, "_save_locked", lambda: False)
+        import pytest
+
+        with pytest.raises(RuntimeError):
+            store.create_key(AiKeyCreateRequest(name="fail-create", scopes=["market:read"]))
+        assert len(store.list_keys()) == 1
+
+        with pytest.raises(RuntimeError):
+            store.patch_key(rec.key_id, AiKeyPatchRequest(status="paused"))
+        assert store.get_key(rec.key_id).status == "active"
+
+        with pytest.raises(RuntimeError):
+            store.revoke_key(rec.key_id)
+        assert store.get_key(rec.key_id).status == "active"
+    finally:
+        settings.admin_token = old_token

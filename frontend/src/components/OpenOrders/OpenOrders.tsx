@@ -57,6 +57,22 @@ function OrderRow({ order }: { order: PaperOrder }) {
       </td>
       <td>
         <span className={styles.symbol}>{order.symbol.replace(/-(USD|USDT|USDC)$/i, '').replace('/USD', '').replace('USDT', '')}</span>
+        {order.source === 'ai' && (
+          <span
+            title={order.aiReason || 'AI Agent'}
+            style={{
+              marginLeft: 4,
+              padding: '1px 4px',
+              borderRadius: 4,
+              fontSize: 9,
+              fontWeight: 700,
+              background: 'rgba(139, 92, 246, 0.16)',
+              color: '#8b5cf6',
+            }}
+          >
+            AI
+          </span>
+        )}
       </td>
       <td className={styles.numericCell}>
         {(() => {

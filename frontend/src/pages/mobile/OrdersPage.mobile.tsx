@@ -203,26 +203,30 @@ function TradeCard({ fill, order }: {
 export function MobileOrdersPage() {
   const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<TabType>('history');
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'ai' | 'human'>('all');
   const [selectedOrder, setSelectedOrder] = useState<PaperOrder | null>(null);
 
   const orders = useTradingStore((state) => state.orders);
   const cancelOrder = useTradingStore((state) => state.cancelOrder);
 
+  const matchesSource = (o: PaperOrder) =>
+    sourceFilter === 'all' ? true : sourceFilter === 'ai' ? o.source === 'ai' : o.source !== 'ai';
+
   const openOrders = useMemo(() =>
-    orders.filter(o => ['pending', 'submitted', 'open', 'partial'].includes(o.status))
+    orders.filter(o => ['pending', 'submitted', 'open', 'partial'].includes(o.status) && matchesSource(o))
       .sort((a, b) => b.createdAt - a.createdAt)
-  , [orders]);
+  , [orders, sourceFilter]);
 
   const historyOrders = useMemo(() =>
-    orders.filter(o => ['filled', 'cancelled', 'rejected', 'expired', 'triggered'].includes(o.status))
+    orders.filter(o => ['filled', 'cancelled', 'rejected', 'expired', 'triggered'].includes(o.status) && matchesSource(o))
       .sort((a, b) => b.updatedAt - a.updatedAt)
-  , [orders]);
+  , [orders, sourceFilter]);
 
   const allTrades = useMemo(() =>
-    orders.filter(o => o.fills.length > 0)
+    orders.filter(o => o.fills.length > 0 && matchesSource(o))
       .flatMap(order => order.fills.map(fill => ({ fill, order })))
       .sort((a, b) => b.fill.time - a.fill.time)
-  , [orders]);
+  , [orders, sourceFilter]);
 
   const tabSegments = [
     { id: 'open' as const, label: t.orders?.open || 'Open', badge: openOrders.length || undefined },
@@ -258,6 +262,29 @@ export function MobileOrdersPage() {
           onChange={(id) => setActiveTab(id as TabType)}
           variant="underline"
         />
+      </div>
+
+      {/* Source Filter */}
+      <div className="flex items-center gap-2 px-3 pb-2">
+        {(['all', 'ai', 'human'] as const).map((src) => (
+          <button
+            key={src}
+            type="button"
+            onClick={() => setSourceFilter(src)}
+            className="px-2.5 py-1 rounded-full text-xs font-medium border transition-colors"
+            style={{
+              background: sourceFilter === src ? 'var(--brand-500)' : 'var(--surface-primary)',
+              borderColor: sourceFilter === src ? 'var(--brand-500)' : 'var(--border-primary)',
+              color: sourceFilter === src ? '#fff' : 'var(--text-secondary)',
+            }}
+          >
+            {src === 'all'
+              ? t.aiControl.sourceAll
+              : src === 'ai'
+                ? t.aiControl.sourceAiOnly
+                : t.aiControl.sourceHumanOnly}
+          </button>
+        ))}
       </div>
 
       {/* Content */}
@@ -367,6 +394,37 @@ export function MobileOrdersPage() {
                 </div>
               )}
             </div>
+
+            {(selectedOrder.source === 'ai' || selectedOrder.aiKeyId || selectedOrder.aiProposalId || selectedOrder.aiReason) && (
+              <div className={styles.detailSection}>
+                <div className={styles.detailRow}>
+                  <span className={styles.detailLabel}>{t.aiControl.sourceLabel}</span>
+                  <span className={styles.detailValue}>
+                    {selectedOrder.source === 'ai' ? t.aiControl.sourceAiOnly : t.aiControl.sourceHumanOnly}
+                  </span>
+                </div>
+                {selectedOrder.aiKeyId && (
+                  <div className={styles.detailRow}>
+                    <span className={styles.detailLabel}>{t.aiControl.aiKeyIdLabel}</span>
+                    <span className={`${styles.detailValue} font-mono text-xs`}>{selectedOrder.aiKeyId}</span>
+                  </div>
+                )}
+                {selectedOrder.aiProposalId && (
+                  <div className={styles.detailRow}>
+                    <span className={styles.detailLabel}>{t.aiControl.aiProposalIdLabel}</span>
+                    <span className={`${styles.detailValue} font-mono text-xs`}>{selectedOrder.aiProposalId}</span>
+                  </div>
+                )}
+                {selectedOrder.aiReason && (
+                  <div className={styles.detailRow}>
+                    <span className={styles.detailLabel}>{t.aiControl.aiReasonLabel}</span>
+                    <span className={styles.detailValue} style={{ maxWidth: 220, textAlign: 'right', whiteSpace: 'normal' }}>
+                      {selectedOrder.aiReason}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className={styles.detailSection}>
               <div className={styles.detailRow}>

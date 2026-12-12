@@ -5,6 +5,7 @@ import { useI18n } from '../i18n';
 import { marketCodeOfSymbol, useMarketsStore } from '../store/marketsStore';
 import { useWatchlistStore } from '../store/watchlistStore';
 import { useWalletStore } from '../store/walletStore';
+import { useAiControlStore } from '../store/aiControlStore';
 import { toggleResolvedTheme } from '../utils/theme';
 
 interface GlobalCommandPaletteProps {
@@ -19,6 +20,8 @@ export function GlobalCommandPalette({ isOpen, onOpenChange }: GlobalCommandPale
   const watchlist = useWatchlistStore((s) => s.symbols);
   const setSelectedSymbol = useWatchlistStore((s) => s.setSelectedSymbol);
   const fetchPortfolio = useWalletStore((s) => s.fetchPortfolio);
+  const aiKillActive = useAiControlStore((s) => Boolean(s.status?.kill_switch_active));
+  const toggleKillSwitch = useAiControlStore((s) => s.toggleKillSwitch);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -38,12 +41,12 @@ export function GlobalCommandPalette({ isOpen, onOpenChange }: GlobalCommandPale
     const actionGroup = isZh ? '快捷操作' : 'Quick Actions';
 
     const navItems: CommandItem[] = [
-      { id: 'nav:/overview', label: t.nav.overview || 'Overview', hint: isZh ? '全球市场大盘与收益总览' : 'Global indices & portfolio overview', icon: 'globe', group: navGroup, shortcut: 'G O' },
-      { id: 'nav:/trade', label: t.nav.trade || 'Trade', hint: isZh ? '专业 K 线与盘口交易终端' : 'Pro charts, depth & order entry', icon: 'terminal', group: navGroup, shortcut: 'G T' },
-      { id: 'nav:/markets', label: t.nav.markets || 'Markets', hint: isZh ? 'US / HK / JP / CN / Crypto 全市场行情表' : 'Cross-market & Crypto screener', icon: 'layers', group: navGroup, shortcut: 'G M' },
+      { id: 'nav:/overview', label: t.nav.overview || 'Overview', hint: isZh ? '全球市场大盘与收益总览' : 'Global indices & portfolio overview', icon: 'globe', group: navGroup },
+      { id: 'nav:/trade', label: t.nav.trade || 'Trade', hint: isZh ? '专业 K 线与盘口交易终端' : 'Pro charts, depth & order entry', icon: 'terminal', group: navGroup },
+      { id: 'nav:/markets', label: t.nav.markets || 'Markets', hint: isZh ? 'US / HK / JP / CN / Crypto 全市场行情表' : 'Cross-market & Crypto screener', icon: 'layers', group: navGroup },
       { id: 'nav:/wallet', label: t.nav.wallet || 'Wallet', hint: isZh ? '多币种资产与资金流水' : 'Balances & ledger summary', icon: 'sparkles', group: navGroup },
       { id: 'nav:/orders', label: t.nav.orders || 'Orders', hint: isZh ? '挂单、成交历史与触发器' : 'Working orders, fills & triggers', icon: 'clock', group: navGroup },
-      { id: 'nav:/ai', label: t.nav.aiControl || 'AI Control', hint: isZh ? 'Agent API Key、HITL 审批与紧急制动' : 'Scoped Agent Keys, HITL queue & Kill Switch', icon: 'cpu', group: navGroup, shortcut: 'G A' },
+      { id: 'nav:/ai', label: t.nav.aiControl || 'AI Control', hint: isZh ? 'Agent API Key、HITL 审批与紧急制动' : 'Scoped Agent Keys, HITL queue & Kill Switch', icon: 'cpu', group: navGroup },
       { id: 'nav:/settings', label: t.settings.title || 'Settings', hint: isZh ? '界面偏好与系统诊断' : 'Preferences & diagnostics', icon: 'sliders', group: navGroup },
     ];
 
@@ -77,12 +80,18 @@ export function GlobalCommandPalette({ isOpen, onOpenChange }: GlobalCommandPale
 
     const actions: CommandItem[] = [
       {
+        id: 'act:kill-switch',
+        label: aiKillActive ? t.aiControl.killSwitchRelease : t.aiControl.killSwitchActivate,
+        hint: t.aiControl.triggerKillSwitchHint,
+        icon: 'lock',
+        group: actionGroup,
+      },
+      {
         id: 'act:theme',
         label: isZh ? '切换深色 / 浅色主题' : 'Toggle Dark / Light Theme',
         hint: isZh ? '即时切换终端外观' : 'Switch color theme',
         icon: 'moon',
         group: actionGroup,
-        shortcut: 'T',
       },
       {
         id: 'act:lang',
@@ -101,7 +110,7 @@ export function GlobalCommandPalette({ isOpen, onOpenChange }: GlobalCommandPale
     ];
 
     return [...navItems, ...tickerItems, ...actions];
-  }, [locale, markets, watchlist, t]);
+  }, [locale, markets, watchlist, t, aiKillActive]);
 
   const handleSelect = (item: CommandItem) => {
     if (item.id.startsWith('nav:')) {
@@ -121,6 +130,18 @@ export function GlobalCommandPalette({ isOpen, onOpenChange }: GlobalCommandPale
       });
       wl.setSelectedSymbol(symbol);
       navigate('/trade');
+      return;
+    }
+    if (item.id === 'act:kill-switch') {
+      if (!aiKillActive) {
+        void toggleKillSwitch({
+          active: true,
+          reason: 'Engaged via Command Palette',
+          cancel_open_ai_orders: true,
+          cancel_armed_ai_triggers: true,
+        });
+      }
+      navigate('/ai');
       return;
     }
     if (item.id === 'act:theme') {

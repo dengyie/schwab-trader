@@ -3,12 +3,22 @@ import { UiIcon } from "./UiIcon";
 
 export type ToolApprovalStatus = "pending" | "approved" | "rejected";
 
+export interface ToolApprovalCardLabels {
+  approve?: string;
+  reject?: string;
+  approved?: string;
+  rejected?: string;
+  highRisk?: string;
+}
+
 export interface ToolApprovalCardProps {
   toolName: string;
   description?: string;
   args?: Record<string, unknown> | string;
   risk?: "low" | "high";
   status?: ToolApprovalStatus;
+  disabled?: boolean;
+  labels?: ToolApprovalCardLabels;
   onApprove?: () => void;
   onReject?: () => void;
   className?: string;
@@ -20,12 +30,21 @@ export const ToolApprovalCard: React.FC<ToolApprovalCardProps> = ({
   args,
   risk = "low",
   status = "pending",
+  disabled = false,
+  labels,
   onApprove,
   onReject,
   className = "",
 }) => {
   const isHigh = risk === "high";
   const argsText = typeof args === "string" ? args : args ? JSON.stringify(args, null, 2) : "";
+  const txt = {
+    approve: labels?.approve ?? "Approve",
+    reject: labels?.reject ?? "Reject",
+    approved: labels?.approved ?? "Approved",
+    rejected: labels?.rejected ?? "Rejected",
+    highRisk: labels?.highRisk ?? "high risk",
+  };
 
   return (
     <div
@@ -48,7 +67,7 @@ export const ToolApprovalCard: React.FC<ToolApprovalCardProps> = ({
             <span className="font-mono truncate">{toolName}</span>
             {isHigh && (
               <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wide bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 shrink-0">
-                high risk
+                {txt.highRisk}
               </span>
             )}
           </div>
@@ -67,19 +86,21 @@ export const ToolApprovalCard: React.FC<ToolApprovalCardProps> = ({
           <>
             <button
               type="button"
+              disabled={disabled}
               onClick={onApprove}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition-colors"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-medium transition-colors"
             >
               <UiIcon name="check" size={13} />
-              Approve
+              {txt.approve}
             </button>
             <button
               type="button"
+              disabled={disabled}
               onClick={onReject}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-300 text-xs font-medium transition-colors"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 disabled:opacity-50 disabled:cursor-not-allowed text-zinc-700 dark:text-zinc-300 text-xs font-medium transition-colors"
             >
               <UiIcon name="x" size={13} />
-              Reject
+              {txt.reject}
             </button>
           </>
         ) : (
@@ -89,7 +110,7 @@ export const ToolApprovalCard: React.FC<ToolApprovalCardProps> = ({
             }`}
           >
             <UiIcon name={status === "approved" ? "check-circle" : "circle-x"} size={14} />
-            {status === "approved" ? "Approved" : "Rejected"}
+            {status === "approved" ? txt.approved : txt.rejected}
           </span>
         )}
       </div>

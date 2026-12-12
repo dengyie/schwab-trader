@@ -1,5 +1,11 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { UiIcon } from "./UiIcon";
+
+export interface CodeBlockLabels {
+  copy?: string;
+  copied?: string;
+  failed?: string;
+}
 
 export interface CodeBlockProps {
   code: string;
@@ -8,7 +14,29 @@ export interface CodeBlockProps {
   showLineNumbers?: boolean;
   showCopy?: boolean;
   maxHeight?: string;
+  labels?: CodeBlockLabels;
   className?: string;
+}
+
+function legacyCopyText(text: string): boolean {
+  if (typeof document === "undefined" || !document.body) return false;
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  textarea.style.left = "-9999px";
+  document.body.appendChild(textarea);
+  textarea.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch {
+    ok = false;
+  } finally {
+    document.body.removeChild(textarea);
+  }
+  return ok;
 }
 
 export const CodeBlock: React.FC<CodeBlockProps> = ({
@@ -18,18 +46,39 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({
   showLineNumbers = false,
   showCopy = true,
   maxHeight,
+  labels,
   className = "",
 }) => {
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+  }, []);
 
   const handleCopy = async () => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+    let ok = false;
     try {
-      await navigator.clipboard.writeText(code);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(code);
+        ok = true;
+      } else {
+        ok = legacyCopyText(code);
+      }
     } catch {
-      setCopied(false);
+      ok = legacyCopyText(code);
     }
+    setCopyState(ok ? "copied" : "failed");
+    timerRef.current = setTimeout(() => setCopyState("idle"), 2000);
+  };
+
+  const txt = {
+    copy: labels?.copy ?? "Copy",
+    copied: labels?.copied ?? "Copied",
+    failed: labels?.failed ?? "Copy failed",
   };
 
   const lines = String(code ?? "").replace(/\n$/, "").split("\n");
@@ -59,10 +108,16 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({
               type="button"
               onClick={handleCopy}
               className="flex items-center gap-1 px-2 py-1 rounded-md text-xs text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-zinc-200/70 dark:hover:bg-zinc-800 transition-colors shrink-0"
-              aria-label="Copy code"
+              aria-label={txt.copy}
             >
-              <UiIcon name={copied ? "check" : "copy"} size={13} className={copied ? "text-emerald-500" : ""} />
-              <span className="hidden sm:inline">{copied ? "Copied" : "Copy"}</span>
+              <UiIcon
+                name={copyState === "copied" ? "check" : copyState === "failed" ? "alert-triangle" : "copy"}
+                size={13}
+                className={copyState === "copied" ? "text-emerald-500" : copyState === "failed" ? "text-rose-500" : ""}
+              />
+              <span className="hidden sm:inline">
+                {copyState === "copied" ? txt.copied : copyState === "failed" ? txt.failed : txt.copy}
+              </span>
             </button>
           )}
         </div>

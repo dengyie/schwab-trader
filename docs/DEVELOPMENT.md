@@ -300,10 +300,10 @@ ssh aws-oregon "sudo -n /opt/schwab-trader/backend/.venv/bin/python -" < scripts
    - `scripts/prod_audit.py` 更新 `aws-oregon` 指向并纳入 `CRYPTO` 市场、`feeds.crypto`、`/api/market/{indices,crypto/leaders,depth,trades,bars?symbol=BTC-USD}` 与 `/api/triggers` 鉴权/合约巡检。
 6. **[P2 已落地] Coinbase 原生 `/products/{pair}/candles` K 线主源**
    - `CryptoFeedService` 新增 `_fetch_coinbase_candles`（原生 `1m`/`5m`/`15m`/`1h`/`1d` + `1h -> 4h` 聚合 + 多页游标回溯 + 404/429 冷却退避），覆盖冷窗与历史分页；不支持币种及 `1wk`/`1mo` 平滑回退 Yahoo Finance。
-7. **[已落地] AI 管控平面 Phase 1–3（Scoped Agent Key · 7 层风控 · Kill Switch · HITL · 审计归因 · MCP · 双端 `/ai` 界面）**
-   - 后端：`backend/app/models/ai.py`、`core/ai_auth.py`（`stk_agent_<8hex>.<secret>` + HMAC-SHA256 哈希）、`core/auth.py`（`AuthPrincipal` / `require_owner` / `require_scope`）、`engine/ai_audit.py`（SQLite WAL 审计事件/提案/归因）、`engine/ai_guard.py`（Kill Switch + 3-state Circuit Breaker + 7 层 FX 换算 USD 护栏 + 漂移检测）、`trigger_service.py`（触发前二次风控）、`mcp_server.py`（MCP 2024-11-05 stdio Server，9 个受控工具）及 `/ws` Agent Scope 隔离；
-   - 前端：`frontend/src/pages/{,mobile/}AiControlPage(.mobile).tsx`、`components/AiControl/*`（含全局 `AiGlobalAlertBar`）、`store/aiControlStore.ts`（仅 RAM 保存一次明文密钥）、`marketStore.ts` WS 实时推送联动与 `OrdersPage` AI 委托标签；
-   - 测试与巡检：新增 `test_ai_auth.py`、`test_ai_guard.py`、`test_mcp_server.py` 与 `aiControlStore.test.ts`，`scripts/prod_audit.py` 扩展 `/api/ai/*` 门禁与脱敏巡检。
+7. **[已落地] AI 管控平面 Phase 1–3（Scoped Agent Key · 7 层风控 · Kill Switch · HITL · 审计归因 · MCP · 双端 `/ai` 界面）与深度 Review 加固**
+   - 后端：`backend/app/models/ai.py`、`core/ai_auth.py`（`stk_agent_<8hex>.<secret>` + HMAC-SHA256 哈希、`0o600` 原子落盘与写失败回滚）、`core/auth.py`（`AuthPrincipal`、`owner`/`agent` 分桶 429 限流、`require_owner` / `require_scope`）、`engine/ai_audit.py`（SQLite WAL + `_write_tx()` + 提案 `PENDING -> EXECUTING` 原子抢占 + `realized_pnl_usd` 归因）、`engine/ai_guard.py`（Kill Switch + 3-state Circuit Breaker + 7 层 FX 未知币种 fail-closed 护栏 + 挂单敞口预扣 + `quote_ref_price` 漂移检测）、`trigger_service.py`（闭市不吞基准、持仓算量、`HALF_OPEN` 拦截与同 Key OCO）、`mcp_server.py`（MCP 2024-11-05 stdio Server，9 个受控工具 + 路径穿越/HTTP 错误防护）及 `/ws` Origin CSWSH 防护、异步鉴权与私密广播隔离；
+   - 前端：`frontend/src/pages/{,mobile/}AiControlPage(.mobile).tsx`（移动滚动 + ErrorBoundary）、`components/AiControl/*`（含 Kill Switch 解锁二次确认、Agent Key 策略编辑、`0` 阈值精确解析、移动审计卡片、暗黑主题适配）、`worker/marketDataWorker.ts` 放行 `TRIGGER_FIRED` & `AI_*` 实时推送 + `AdaptiveLayout.tsx` 15s 可见性兜底同步、`store/aiControlStore.ts`（并发提案锁、epoch 防竞态、仅 RAM 一次秘钥）与 `OpenOrders`/`TriggerList`/`OrdersPage`（来源筛选、详情归因与 CSV）；
+   - 测试与巡检：后端回归扩展至 `446 passed, 1 skipped`，前端 `19 files / 172 passed`，`scripts/prod_audit.py` 扩展 `/api/ai/*` 门禁与脱敏巡检。
 
 ### 远期扩展规划（非阻塞）
 

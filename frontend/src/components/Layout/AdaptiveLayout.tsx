@@ -1,7 +1,9 @@
 import { useEffect } from 'react';
+import { useLocation } from 'react-router-dom';
 import { useIsMobile } from '../../hooks/useMediaQuery';
 import { useWalletStore } from '../../store/walletStore';
 import { useMarketStore } from '../../store/marketStore';
+import { useAiControlStore } from '../../store/aiControlStore';
 import { hasLiveRiskOrders, useTriggerRunner } from '../../store/trading/triggerRunner';
 import { MobileLayout } from './MobileLayout';
 import { DesktopLayout } from './DesktopLayout';
@@ -12,8 +14,11 @@ import { DesktopLayout } from './DesktopLayout';
  */
 export function AdaptiveLayout() {
   const isMobile = useIsMobile();
+  const location = useLocation();
   const fetchPortfolio = useWalletStore((state) => state.fetchPortfolio);
   const fetchMarketClock = useMarketStore((state) => state.fetchMarketClock);
+  const fetchAiStatus = useAiControlStore((state) => state.fetchStatus);
+  const fetchAiProposals = useAiControlStore((state) => state.fetchProposals);
   // 收盘判定用市场时钟；时钟缺失时保守按"开盘"节奏（多轮询好过漏更新）。
   const marketOpen = useMarketStore((s) => s.marketClock?.is_open !== false);
 
@@ -62,6 +67,30 @@ export function AdaptiveLayout() {
     const interval = setInterval(fetchMarketClock, 60000);
     return () => clearInterval(interval);
   }, [fetchMarketClock]);
+
+  // AI Control Plane visibility-aware sync: reconciles Kill Switch / Circuit /
+  // HITL badge counts even if WebSocket events are delayed or tab was backgrounded.
+  useEffect(() => {
+    const syncAi = () => {
+      if (document.hidden) return;
+      void fetchAiStatus({ silent: true }).then((next) => {
+        if (!next) return;
+        const prevCount = useAiControlStore.getState().proposals.filter((p) => p.status === 'PENDING').length;
+        if (location.pathname === '/ai' || next.pending_proposals !== prevCount) {
+          void fetchAiProposals();
+        }
+      });
+    };
+    const interval = setInterval(syncAi, 15000);
+    const onVisible = () => {
+      if (!document.hidden) syncAi();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [fetchAiStatus, fetchAiProposals, location.pathname]);
 
   // Render completely different component trees for mobile vs desktop
   // This prevents unnecessary re-renders and allows for optimized layouts

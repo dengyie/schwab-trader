@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, apiFetch } from '../services/apiClient';
 import { useAiControlStore } from './aiControlStore';
+import { mapBackendTrigger } from './automationStore';
 import type { AiAuditResponse, AiControlStatus, AiKeySummary, AiProposal } from '../types/ai';
 
 vi.mock('../services/apiClient', async (importOriginal) => {
@@ -223,5 +224,108 @@ describe('aiControlStore', () => {
     expect(afterReset.status).toBeNull();
     expect(afterReset.keys).toEqual([]);
     expect(afterReset.newlyCreatedRawKey).toBeNull();
+  });
+
+  it('prevents duplicate concurrent approveProposal calls for the same proposal', async () => {
+    useAiControlStore.setState({ proposals: [sampleProposal], proposalsLoaded: true, status: sampleStatus });
+    let resolveApprove!: (resp: Response) => void;
+    const approvePromise = new Promise<Response>((resolve) => {
+      resolveApprove = resolve;
+    });
+    let approveCalls = 0;
+    mockedFetch.mockImplementation(async (path) => {
+      if (path.includes('/approve')) {
+        approveCalls += 1;
+        return approvePromise;
+      }
+      if (path.startsWith('/ai/status')) return jsonResponse({ ...sampleStatus, pending_proposals: 0 });
+      if (path.startsWith('/ai/audit')) return jsonResponse(sampleAudit);
+      return jsonResponse([]);
+    });
+
+    const first = useAiControlStore.getState().approveProposal('prop-1', false);
+    await expect(useAiControlStore.getState().approveProposal('prop-1', false)).rejects.toThrow(
+      'Proposal action already in progress',
+    );
+    expect(approveCalls).toBe(1);
+
+    resolveApprove(
+      jsonResponse({
+        status: 'EXECUTED',
+        proposal: { ...sampleProposal, status: 'EXECUTED' },
+        order: { order_id: 'ord-single' },
+      }),
+    );
+    await expect(first).resolves.toMatchObject({ status: 'EXECUTED' });
+    expect(useAiControlStore.getState().pendingProposalIds['prop-1']).toBeUndefined();
+  });
+
+  it('preserves pending_proposals count on WS resolve before proposals are loaded and guards session reset', async () => {
+    useAiControlStore.setState({
+      status: { ...sampleStatus, pending_proposals: 3 },
+      proposals: [],
+      proposalsLoaded: false,
+    });
+    mockedFetch.mockImplementation(async (path) => {
+      if (path.startsWith('/ai/status')) return jsonResponse({ ...sampleStatus, pending_proposals: 2 });
+      return jsonResponse([]);
+    });
+
+    useAiControlStore.getState().applyWsProposalResolved({
+      proposal_id: 'unloaded-prop-1',
+      status: 'EXECUTED',
+    });
+    expect(useAiControlStore.getState().status?.pending_proposals).toBe(2);
+
+    // Silent fetchStatus must not overwrite existing visible error banner
+    useAiControlStore.setState({ error: 'Explicit error' });
+    mockedFetch.mockRejectedValueOnce(new Error('Background blip'));
+    expect(await useAiControlStore.getState().fetchStatus({ silent: true })).toBeNull();
+    expect(useAiControlStore.getState().error).toBe('Explicit error');
+
+    // In-flight fetchAll completed AFTER reset must be discarded cleanly
+    let resolveSlowKeys!: (r: Response) => void;
+    mockedFetch.mockImplementation(async (path) => {
+      if (path.startsWith('/ai/keys')) {
+        return new Promise<Response>((res) => {
+          resolveSlowKeys = res;
+        });
+      }
+      if (path.startsWith('/ai/status')) return jsonResponse(sampleStatus);
+      if (path.startsWith('/ai/audit')) return jsonResponse(sampleAudit);
+      return jsonResponse([]);
+    });
+    const staleFetch = useAiControlStore.getState().fetchKeys();
+    useAiControlStore.getState().reset();
+    resolveSlowKeys(jsonResponse([sampleKey]));
+    await staleFetch;
+    expect(useAiControlStore.getState().keys).toEqual([]);
+  });
+
+  it('maps AI trigger attribution fields from BackendTriggerDTO', () => {
+    const trg = mapBackendTrigger({
+      id: 'trg-ai-1',
+      symbol: 'SPY',
+      market: 'US',
+      trigger_type: 'conditional',
+      price_source: 'last',
+      operator: 'gte',
+      threshold: 550,
+      side: 'BUY',
+      order_type: 'MARKET',
+      quantity_mode: 'fixed',
+      quantity_value: 2,
+      status: 'armed',
+      source: 'ai',
+      ai_key_id: 'key-1',
+      ai_proposal_id: 'prop-99',
+      ai_reason: 'Breakout entry',
+      created_at: '2026-12-12T00:00:00Z',
+      updated_at: '2026-12-12T00:00:00Z',
+    });
+    expect(trg.source).toBe('ai');
+    expect(trg.aiKeyId).toBe('key-1');
+    expect(trg.aiProposalId).toBe('prop-99');
+    expect(trg.aiReason).toBe('Breakout entry');
   });
 });

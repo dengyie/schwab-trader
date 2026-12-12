@@ -84,6 +84,10 @@ class WebSocketManager:
     def is_authenticated(self, websocket: WebSocket) -> bool:
         return websocket in self._authenticated
 
+    def has_authenticated_clients(self) -> bool:
+        """True while at least one authenticated owner/agent WS client is connected."""
+        return bool(self._authenticated)
+
     def has_subscribers(self) -> bool:
         """True while some trusted client is streaming at least one symbol.
 

@@ -7,6 +7,7 @@ an in-memory SQLite database protected by a re-entrant lock.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sqlite3
@@ -55,6 +56,7 @@ CREATE TABLE IF NOT EXISTS ai_proposals (
     currency        TEXT NOT NULL,
     payload_json    TEXT NOT NULL,
     ref_price       REAL NOT NULL,
+    quote_ref_price REAL,
     estimated_usd   REAL NOT NULL,
     ai_reason       TEXT NOT NULL,
     confidence      REAL,
@@ -117,12 +119,33 @@ class AiAuditStore:
             self._conn = sqlite3.connect(db_path, check_same_thread=False)
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA synchronous=NORMAL")
+            try:
+                os.chmod(db_path, 0o600)
+            except OSError:
+                pass
         else:
             self._conn = sqlite3.connect(":memory:", check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         with self._lock:
             self._conn.executescript(_SCHEMA_SQL)
+            try:
+                self._conn.execute("ALTER TABLE ai_proposals ADD COLUMN quote_ref_price REAL")
+            except sqlite3.OperationalError:
+                pass
             self._conn.commit()
+
+    @contextlib.contextmanager
+    def _write_tx(self):
+        with self._lock:
+            try:
+                yield
+                self._conn.commit()
+            except Exception:
+                try:
+                    self._conn.rollback()
+                except sqlite3.Error:
+                    pass
+                raise
 
     def checkpoint(self) -> None:
         """Flush WAL frames cleanly without invalidating singleton connections."""
@@ -159,7 +182,7 @@ class AiAuditStore:
     ) -> AiAuditEvent:
         now = utc_now()
         event_id = str(uuid.uuid4())
-        with self._lock:
+        with self._write_tx():
             self._conn.execute(
                 """
                 INSERT INTO ai_audit_events (
@@ -186,7 +209,6 @@ class AiAuditStore:
                     int(latency_ms),
                 ),
             )
-            self._conn.commit()
         return AiAuditEvent(
             id=event_id,
             created_at=now,
@@ -289,7 +311,7 @@ class AiAuditStore:
         date_utc: Optional[str] = None,
     ) -> None:
         day = date_utc or utc_now().strftime("%Y-%m-%d")
-        with self._lock:
+        with self._write_tx():
             self._conn.execute(
                 """
                 INSERT INTO ai_daily_usage (date_utc, ai_key_id, orders_count, volume_usd, reject_count)
@@ -301,7 +323,6 @@ class AiAuditStore:
                 """,
                 (day, ai_key_id, int(orders_delta), float(volume_usd_delta), int(reject_delta)),
             )
-            self._conn.commit()
 
     def count_recent_key_writes(self, ai_key_id: str, window_seconds: int = 3600) -> int:
         since_dt = datetime.fromtimestamp(utc_now().timestamp() - window_seconds, tz=timezone.utc)
@@ -334,6 +355,7 @@ class AiAuditStore:
 
     # -- HITL Proposals ----------------------------------------------------
     def _row_to_proposal(self, r: sqlite3.Row) -> AiProposal:
+        q_ref = r["quote_ref_price"] if "quote_ref_price" in r.keys() else None
         return AiProposal(
             proposal_id=r["proposal_id"],
             ai_key_id=r["ai_key_id"],
@@ -344,6 +366,7 @@ class AiAuditStore:
             currency=r["currency"],
             payload=json.loads(r["payload_json"]),
             ref_price=float(r["ref_price"]),
+            quote_ref_price=float(q_ref) if q_ref is not None else None,
             estimated_usd=float(r["estimated_usd"]),
             ai_reason=r["ai_reason"],
             confidence=r["confidence"],
@@ -357,14 +380,14 @@ class AiAuditStore:
         )
 
     def create_proposal(self, prop: AiProposal) -> AiProposal:
-        with self._lock:
+        with self._write_tx():
             self._conn.execute(
                 """
                 INSERT INTO ai_proposals (
                     proposal_id, ai_key_id, key_name, action_type, symbol, market, currency,
-                    payload_json, ref_price, estimated_usd, ai_reason, confidence,
+                    payload_json, ref_price, quote_ref_price, estimated_usd, ai_reason, confidence,
                     status, created_at, expires_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     prop.proposal_id,
@@ -376,6 +399,7 @@ class AiAuditStore:
                     prop.currency,
                     json.dumps(prop.payload, separators=(",", ":")),
                     prop.ref_price,
+                    prop.quote_ref_price,
                     prop.estimated_usd,
                     prop.ai_reason,
                     prop.confidence,
@@ -384,8 +408,25 @@ class AiAuditStore:
                     prop.expires_at.isoformat(),
                 ),
             )
-            self._conn.commit()
         return prop
+
+    def find_pending_proposal_by_client_id(
+        self, ai_key_id: str, client_order_id: str
+    ) -> Optional[AiProposal]:
+        self.expire_stale_proposals()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM ai_proposals WHERE ai_key_id = ? AND status = 'PENDING' ORDER BY created_at DESC LIMIT 50",
+                (ai_key_id,),
+            ).fetchall()
+        for r in rows:
+            try:
+                payload = json.loads(r["payload_json"])
+            except Exception:
+                continue
+            if payload.get("client_order_id") == client_order_id:
+                return self._row_to_proposal(r)
+        return None
 
     def get_proposal(self, proposal_id: str) -> Optional[AiProposal]:
         self.expire_stale_proposals()
@@ -415,7 +456,7 @@ class AiAuditStore:
     def expire_stale_proposals(self) -> List[str]:
         now = utc_now()
         now_iso = now.isoformat()
-        with self._lock:
+        with self._write_tx():
             rows = self._conn.execute(
                 "SELECT proposal_id FROM ai_proposals WHERE status = 'PENDING' AND expires_at <= ?",
                 (now_iso,),
@@ -430,8 +471,25 @@ class AiAuditStore:
                     """,
                     (now_iso, now_iso),
                 )
-                self._conn.commit()
         return ids
+
+    def claim_proposal_for_execution(self, proposal_id: str) -> bool:
+        """Atomically transition PENDING -> EXECUTING so concurrent approve requests never double-execute."""
+        self.expire_stale_proposals()
+        with self._write_tx():
+            cur = self._conn.execute(
+                "UPDATE ai_proposals SET status = 'EXECUTING' WHERE proposal_id = ? AND status = 'PENDING'",
+                (proposal_id,),
+            )
+            return cur.rowcount == 1
+
+    def release_proposal_claim(self, proposal_id: str) -> None:
+        """Restore EXECUTING -> PENDING if pre-submit validation/broker submission fails before execution."""
+        with self._write_tx():
+            self._conn.execute(
+                "UPDATE ai_proposals SET status = 'PENDING' WHERE proposal_id = ? AND status = 'EXECUTING'",
+                (proposal_id,),
+            )
 
     def resolve_proposal(
         self,
@@ -441,15 +499,17 @@ class AiAuditStore:
         resolved_by: str,
         resolution_note: Optional[str] = None,
         result_order_id: Optional[str] = None,
+        require_pending: bool = False,
     ) -> Optional[AiProposal]:
         now = utc_now()
-        with self._lock:
+        where_status = "status = 'PENDING'" if require_pending else "status IN ('PENDING', 'EXECUTING')"
+        with self._write_tx():
             cur = self._conn.execute(
-                """
+                f"""
                 UPDATE ai_proposals
                 SET status = ?, resolved_at = ?, resolved_by = ?,
                     resolution_note = ?, result_order_id = ?
-                WHERE proposal_id = ? AND status = 'PENDING'
+                WHERE proposal_id = ? AND {where_status}
                 """,
                 (
                     status,
@@ -460,7 +520,6 @@ class AiAuditStore:
                     proposal_id,
                 ),
             )
-            self._conn.commit()
             if cur.rowcount == 0:
                 return None
             row = self._conn.execute(
@@ -470,9 +529,9 @@ class AiAuditStore:
 
     def reject_all_pending(self, reason: str = "Kill switch activated") -> List[str]:
         now = utc_now().isoformat()
-        with self._lock:
+        with self._write_tx():
             rows = self._conn.execute(
-                "SELECT proposal_id FROM ai_proposals WHERE status = 'PENDING'"
+                "SELECT proposal_id FROM ai_proposals WHERE status IN ('PENDING', 'EXECUTING')"
             ).fetchall()
             ids = [str(r["proposal_id"]) for r in rows]
             if ids:
@@ -480,11 +539,10 @@ class AiAuditStore:
                     """
                     UPDATE ai_proposals
                     SET status = 'REJECTED', resolved_at = ?, resolved_by = 'system', resolution_note = ?
-                    WHERE status = 'PENDING'
+                    WHERE status IN ('PENDING', 'EXECUTING')
                     """,
                     (now, reason),
                 )
-                self._conn.commit()
         return ids
 
     # -- Order & Trade Attribution ----------------------------------------
@@ -504,7 +562,7 @@ class AiAuditStore:
         notional_usd: float,
     ) -> None:
         now = utc_now().isoformat()
-        with self._lock:
+        with self._write_tx():
             self._conn.execute(
                 """
                 INSERT INTO ai_order_attributions (
@@ -512,13 +570,15 @@ class AiAuditStore:
                     proposal_id, ai_reason, symbol, market, side, notional_usd, created_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(order_id) DO UPDATE SET
-                    source      = excluded.source,
-                    ai_key_id   = excluded.ai_key_id,
-                    ai_key_name = excluded.ai_key_name,
-                    proposal_id = excluded.proposal_id,
-                    ai_reason   = excluded.ai_reason,
+                    client_order_id = COALESCE(excluded.client_order_id, ai_order_attributions.client_order_id),
+                    source          = excluded.source,
+                    ai_key_id       = excluded.ai_key_id,
+                    ai_key_name     = excluded.ai_key_name,
+                    proposal_id     = excluded.proposal_id,
+                    ai_reason       = excluded.ai_reason,
                     notional_usd = CASE
-                        WHEN excluded.notional_usd > 0 THEN excluded.notional_usd
+                        WHEN ai_order_attributions.notional_usd <= 0 AND excluded.notional_usd > 0
+                        THEN excluded.notional_usd
                         ELSE ai_order_attributions.notional_usd
                     END
                 """,
@@ -537,7 +597,22 @@ class AiAuditStore:
                     now,
                 ),
             )
-            self._conn.commit()
+
+    def find_order_attribution_by_client_id(
+        self, client_order_id: str, ai_key_id: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            if ai_key_id is not None:
+                row = self._conn.execute(
+                    "SELECT * FROM ai_order_attributions WHERE client_order_id = ? AND ai_key_id = ? LIMIT 1",
+                    (client_order_id, ai_key_id),
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT * FROM ai_order_attributions WHERE client_order_id = ? AND source = 'human' LIMIT 1",
+                    (client_order_id,),
+                ).fetchone()
+        return dict(row) if row else None
 
     def get_order_attribution(self, order_id: str) -> Optional[Dict[str, Any]]:
         with self._lock:
@@ -554,7 +629,7 @@ class AiAuditStore:
     def add_realized_pnl_usd(self, order_id: str, realized_delta_usd: float) -> None:
         if not realized_delta_usd:
             return
-        with self._lock:
+        with self._write_tx():
             self._conn.execute(
                 """
                 UPDATE ai_order_attributions
@@ -563,12 +638,10 @@ class AiAuditStore:
                 """,
                 (float(realized_delta_usd), order_id),
             )
-            self._conn.commit()
 
     def clear_attributions(self) -> None:
-        with self._lock:
+        with self._write_tx():
             self._conn.execute("DELETE FROM ai_order_attributions")
-            self._conn.commit()
 
     def attribution_summary(self) -> AiAttributionSummary:
         with self._lock:

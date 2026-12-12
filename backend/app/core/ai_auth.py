@@ -84,18 +84,22 @@ class AiKeyStore:
                 except Exception:
                     continue
 
-    def _save_locked(self) -> None:
-        self._dirty_usage = False
-        self._last_flush_at = time.time()
+    def _save_locked(self) -> bool:
         if self._store is None:
-            return
-        self._store.save(
+            self._dirty_usage = False
+            self._last_flush_at = time.time()
+            return True
+        ok = self._store.save(
             {
                 "version": AI_KEYS_VERSION,
                 "saved_at": utc_now().isoformat(),
                 "keys": [rec.model_dump(mode="json") for rec in self._keys.values()],
             }
         )
+        if ok:
+            self._dirty_usage = False
+            self._last_flush_at = time.time()
+        return bool(ok)
 
     def create_key(self, req: AiKeyCreateRequest) -> Tuple[AiKeyRecord, str]:
         with self._lock:
@@ -127,7 +131,10 @@ class AiKeyStore:
             )
             self._keys[rec.key_id] = rec
             self._by_prefix[rec.key_prefix] = rec.key_id
-            self._save_locked()
+            if not self._save_locked():
+                self._keys.pop(rec.key_id, None)
+                self._by_prefix.pop(rec.key_prefix, None)
+                raise RuntimeError("Failed to persist newly created Agent API key")
             return rec.model_copy(deep=True), raw_key
 
     def list_keys(self) -> List[AiKeyRecord]:
@@ -148,6 +155,7 @@ class AiKeyStore:
                 return None
             if rec.status == "revoked":
                 raise ValueError("Revoked API key cannot be modified")
+            snapshot = rec.model_copy(deep=True)
             if req.name is not None:
                 rec.name = req.name.strip()
             if req.description is not None:
@@ -161,7 +169,9 @@ class AiKeyStore:
             if req.status is not None:
                 rec.status = req.status
             rec.updated_at = utc_now()
-            self._save_locked()
+            if not self._save_locked():
+                self._keys[key_id] = snapshot
+                raise RuntimeError("Failed to persist Agent API key changes")
             return rec.model_copy(deep=True)
 
     def revoke_key(self, key_id: str) -> Optional[AiKeyRecord]:
@@ -169,9 +179,12 @@ class AiKeyStore:
             rec = self._keys.get(key_id)
             if rec is None:
                 return None
+            snapshot = rec.model_copy(deep=True)
             rec.status = "revoked"
             rec.updated_at = utc_now()
-            self._save_locked()
+            if not self._save_locked():
+                self._keys[key_id] = snapshot
+                raise RuntimeError("Failed to persist Agent API key revocation")
             return rec.model_copy(deep=True)
 
     def verify_key(

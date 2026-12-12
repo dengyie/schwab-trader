@@ -199,6 +199,8 @@ class TriggerService:
             raise ValueError("Trigger threshold must be a positive finite number")
         if not math.isfinite(quantity_value) or quantity_value <= 0:
             raise ValueError("Trigger quantity must be a positive finite number")
+        if quantity_mode == "percent" and quantity_value > 100.0:
+            raise ValueError("Percent trigger quantity_value cannot exceed 100")
         if operator not in ("gte", "lte"):
             raise ValueError("Operator must be 'gte' or 'lte'")
         if order_type == OrderType.LIMIT and (
@@ -281,7 +283,7 @@ class TriggerService:
             trg = self._triggers.get(trigger_id)
             if trg is None:
                 return None
-            if trg.status in ("completed", "cancelled") and status != "cancelled":
+            if trg.status in ("completed", "cancelled", "failed") and status != trg.status:
                 raise ValueError(f"Terminal trigger {trigger_id} cannot transition to {status}")
             trg.status = status
             trg.updated_at = utc_now()
@@ -320,9 +322,11 @@ class TriggerService:
             else:
                 portfolio = self._broker.get_portfolio()
                 power = max(float(portfolio.buying_power), float(portfolio.cash))
-                rate = float(portfolio.fx_rates.get(market.currency, 1.0))
+                rate = float(portfolio.fx_rates.get(market.currency, 0.0) or 0.0)
                 if rate <= 0:
-                    rate = 1.0
+                    from app.engine.fx_service import _FALLBACK_PER_USD
+                    per_usd = float(_FALLBACK_PER_USD.get(market.currency, 1.0))
+                    rate = (1.0 / per_usd) if per_usd > 0 else 1.0
                 ref_price = (
                     trg.limit_price
                     if (trg.order_type == OrderType.LIMIT and trg.limit_price)
@@ -366,12 +370,12 @@ class TriggerService:
                 if observed <= 0:
                     continue
                 prev = trg.last_price
-                if prev != observed:
-                    trg.last_price = observed
-                    dirty_baseline = True
                 if not _crossed(trg.operator, prev, observed, trg.threshold):
+                    if prev != observed:
+                        trg.last_price = observed
+                        dirty_baseline = True
                     continue
-                # Do not burn a one-shot market-order trigger when the home exchange is shut.
+                # Do not burn a one-shot market-order trigger or overwrite prev baseline while shut.
                 if (
                     trg.order_type == OrderType.MARKET
                     and not market.is_24_7
@@ -380,6 +384,9 @@ class TriggerService:
                     trg.status_reason = "Waiting for market session open"
                     dirty_baseline = True
                     continue
+                if prev != observed:
+                    trg.last_price = observed
+                    dirty_baseline = True
 
                 trg.status = "triggered"
                 trg.trigger_count += 1
@@ -439,7 +446,12 @@ class TriggerService:
                         live.status_reason = None
                         if live.linked_trigger_id:
                             sibling = self._triggers.get(live.linked_trigger_id)
-                            if sibling is not None and sibling.status in ("armed", "paused"):
+                            if (
+                                sibling is not None
+                                and sibling.status in ("armed", "paused")
+                                and sibling.source == live.source
+                                and sibling.ai_key_id == live.ai_key_id
+                            ):
                                 sibling.status = "cancelled"
                                 sibling.status_reason = "OCO cancelled by linked trigger"
                                 sibling.updated_at = utc_now()

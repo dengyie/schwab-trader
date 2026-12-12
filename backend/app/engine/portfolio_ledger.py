@@ -150,6 +150,7 @@ class PortfolioLedger:
                 # Native-currency realized P&L, for display next to the position.
                 native_commission = trade.commission / rate if rate else trade.commission
                 native_realized = (trade.price - pos.avg_cost) * exec_qty - native_commission
+                trade.realized_pnl = round(native_realized, 8)
 
                 pos.realized_pnl = round(pos.realized_pnl + native_realized, 8)
                 pos.realized_pnl_usd = round(pos.realized_pnl_usd + realized_usd, 8)

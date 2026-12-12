@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AnimatedCounter } from '../awesome-ui/AnimatedCounter';
 import { StatusIndicator } from '../awesome-ui/StatusIndicator';
 import { UiIcon } from '../awesome-ui/UiIcon';
@@ -7,25 +7,64 @@ import { useAiControlStore } from '../../store/aiControlStore';
 import styles from './AiControl.module.css';
 
 export function AiSafetyBanner() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const status = useAiControlStore((s) => s.status);
+  const isLoading = useAiControlStore((s) => s.isLoading);
   const isActionLoading = useAiControlStore((s) => s.isActionLoading);
+  const fetchAll = useAiControlStore((s) => s.fetchAll);
   const toggleKillSwitch = useAiControlStore((s) => s.toggleKillSwitch);
   const resetCircuit = useAiControlStore((s) => s.resetCircuit);
 
   const [reason, setReason] = useState('');
   const [cancelOrders, setCancelOrders] = useState(true);
   const [cancelTriggers, setCancelTriggers] = useState(true);
+  const [confirmRelease, setConfirmRelease] = useState(false);
 
   const isKill = Boolean(status?.kill_switch_active);
-  const circuit = status?.circuit_state ?? 'CLOSED';
 
-  const handleToggleKillSwitch = () => {
+  useEffect(() => {
+    if (!isKill) setConfirmRelease(false);
+  }, [isKill]);
+
+  if (!status) {
+    return (
+      <div className={styles.panelCard}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+            <UiIcon
+              name={isLoading ? 'refresh' : 'alert-triangle'}
+              size={15}
+              className={isLoading ? 'animate-spin' : 'text-[var(--color-warning)]'}
+            />
+            <span>
+              {isLoading ? t.aiControl.loadingStatus : t.aiControl.statusUnavailable}
+            </span>
+          </div>
+          {!isLoading && (
+            <button
+              type="button"
+              onClick={() => {
+                void fetchAll();
+              }}
+              className={styles.btnSecondary}
+            >
+              <UiIcon name="refresh" size={13} />
+              {t.aiControl.retry}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const circuit = status.circuit_state ?? 'CLOSED';
+
+  const handleEngageKillSwitch = () => {
     void toggleKillSwitch({
-      active: !isKill,
+      active: true,
       reason: reason.trim() || undefined,
-      cancel_open_ai_orders: !isKill && cancelOrders,
-      cancel_armed_ai_triggers: !isKill && cancelTriggers,
+      cancel_open_ai_orders: cancelOrders,
+      cancel_armed_ai_triggers: cancelTriggers,
     });
   };
 
@@ -44,22 +83,63 @@ export function AiSafetyBanner() {
               </div>
               <p className={styles.cardSub}>
                 {isKill
-                  ? status?.kill_switch_reason || t.aiControl.killSwitchBanner
-                  : status?.kill_switch_updated_at
-                    ? `Updated: ${new Date(status.kill_switch_updated_at).toLocaleString()}`
+                  ? status.kill_switch_reason || t.aiControl.killSwitchBanner
+                  : status.kill_switch_updated_at
+                    ? `${new Date(status.kill_switch_updated_at).toLocaleString(locale)}`
                     : 'US / HK / JP / CN / CRYPTO'}
               </p>
             </div>
-            <button
-              type="button"
-              disabled={isActionLoading}
-              onClick={handleToggleKillSwitch}
-              className={isKill ? styles.killBtnRelease : styles.killBtnDanger}
-            >
-              <UiIcon name={isKill ? 'check-circle' : 'lock'} size={14} />
-              {isKill ? t.aiControl.killSwitchRelease : t.aiControl.killSwitchActivate}
-            </button>
+            {isKill ? (
+              confirmRelease ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={isActionLoading}
+                    onClick={() => {
+                      setConfirmRelease(false);
+                      void toggleKillSwitch({ active: false });
+                    }}
+                    className={styles.killBtnRelease}
+                  >
+                    <UiIcon name="check-circle" size={14} />
+                    {t.common.confirm}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isActionLoading}
+                    onClick={() => setConfirmRelease(false)}
+                    className={styles.btnSecondary}
+                  >
+                    {t.common.cancel}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isActionLoading}
+                  onClick={() => setConfirmRelease(true)}
+                  className={styles.killBtnRelease}
+                >
+                  <UiIcon name="check-circle" size={14} />
+                  {t.aiControl.killSwitchRelease}
+                </button>
+              )
+            ) : (
+              <button
+                type="button"
+                disabled={isActionLoading}
+                onClick={handleEngageKillSwitch}
+                className={styles.killBtnDanger}
+              >
+                <UiIcon name="lock" size={14} />
+                {t.aiControl.killSwitchActivate}
+              </button>
+            )}
           </div>
+
+          {isKill && confirmRelease && (
+            <p className="text-xs text-[var(--color-warning)] mt-2">{t.aiControl.releaseConfirm}</p>
+          )}
 
           {!isKill && (
             <>
@@ -133,9 +213,9 @@ export function AiSafetyBanner() {
                 {status?.consecutive_rejections ?? 0} / {status?.policy.max_consecutive_rejections ?? 5}
               </strong>
             </span>
-            {status?.day_start_equity != null && (
+            {status.day_start_equity != null && (
               <span>
-                Anchor Equity: <strong>${status.day_start_equity.toLocaleString()}</strong>
+                {t.aiControl.anchorEquity}: <strong>${status.day_start_equity.toLocaleString()}</strong>
               </span>
             )}
           </div>

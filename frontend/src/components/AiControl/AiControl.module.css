@@ -22,6 +22,17 @@
   color: var(--color-warning);
 }
 
+@media (max-width: 767px) {
+  .alertBar {
+    flex-wrap: wrap;
+    padding: 8px var(--space-3);
+    gap: var(--space-2);
+  }
+  .alertBarText {
+    white-space: normal;
+  }
+}
+
 .alertBarLeft {
   display: flex;
   align-items: center;
@@ -342,6 +353,23 @@
   background: var(--brand-50);
   color: var(--brand-600);
   font-weight: var(--font-weight-semibold);
+}
+
+[data-theme='dark'] .pillToggleActive {
+  border-color: var(--brand-400);
+  background: rgba(59, 130, 246, 0.2);
+  color: var(--brand-300);
+}
+
+.btnPrimary:focus-visible,
+.btnSecondary:focus-visible,
+.btnDangerGhost:focus-visible,
+.killBtnDanger:focus-visible,
+.killBtnRelease:focus-visible,
+.pillToggle:focus-visible,
+.alertBarAction:focus-visible {
+  outline: 2px solid var(--brand-500);
+  outline-offset: 2px;
 }
 
 .proposalCard {
