@@ -175,7 +175,7 @@ class WebSocketManager:
         )
         for ws, ok in zip(targets, results):
             if ok is not True:
-                self.disconnect(ws)
+                await self.close(ws, code=1001, reason="Slow or closed consumer")
 
     async def _send_one(self, websocket: WebSocket, payload: str) -> bool:
         try:

@@ -106,7 +106,12 @@ class MarketRouterBroker(BaseBroker):
         return sorted(orders, key=lambda o: o.created_at, reverse=True)
 
     def get_order(self, order_id: str) -> Optional[Order]:
-        for broker in self._all_brokers():
+        # Check in-memory virtual book first so virtual ord_* IDs avoid slow 404 Alpaca REST probes.
+        other_first = self._other is not None and str(order_id).startswith("ord_")
+        brokers = (self._other, self._us) if other_first else self._all_brokers()
+        for broker in brokers:
+            if broker is None:
+                continue
             order = broker.get_order(order_id)
             if order is not None:
                 return order
@@ -141,7 +146,11 @@ class MarketRouterBroker(BaseBroker):
         )
 
     def cancel_order(self, order_id: str) -> Optional[Order]:
-        for broker in self._all_brokers():
+        other_first = self._other is not None and str(order_id).startswith("ord_")
+        brokers = (self._other, self._us) if other_first else self._all_brokers()
+        for broker in brokers:
+            if broker is None:
+                continue
             order = broker.cancel_order(order_id)
             if order is not None:
                 return order

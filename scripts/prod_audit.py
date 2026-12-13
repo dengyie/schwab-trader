@@ -8,12 +8,13 @@ flapping tolerated as dual-state), WS upgrade + auth. Token is read
 server-side and never echoed. See docs/plan-kline-uncapped-scroll.md §9 and
 vault manual §7.14 for the contracts it pins.
 """
-import json, sys, time, datetime, urllib.request, urllib.error
+import json, os, sys, time, datetime, urllib.request, urllib.error
 sys.path.insert(0, "/opt/schwab-trader/backend")
 
 BASE = "http://127.0.0.1:8800/api"
 PUB  = "https://trader.mangoqwq.com"
-TOK  = [l for l in open("/etc/schwab-trader.env") if l.startswith("ADMIN_TOKEN")][0].split("=",1)[1].strip()
+_env_path = "/etc/schwab-trader.env" if os.path.exists("/etc/schwab-trader.env") else "/opt/schwab-trader/.env"
+TOK  = [l for l in open(_env_path) if l.startswith("ADMIN_TOKEN")][0].split("=",1)[1].strip()
 results = []
 def check(name, ok, detail=""):
     results.append((name, bool(ok), str(detail)))
@@ -48,6 +49,11 @@ st,_,_ = get(BASE + "/portfolio")
 check("portfolio anon=401", st==401, "got %s" % st)
 st,_,_ = get(BASE + "/orders", token="wrong-token")
 check("orders bad-token=401", st==401, "got %s" % st)
+st,_,_ = get(BASE + "/market/model-context?symbol=SPY", token="stk_agent_deadbeef.invalid")
+check("agent bad-key=401", st==401, "got %s" % st)
+st,_,mc_body = get(BASE + "/market/model-context?symbol=SPY", token=TOK)
+mc = json.loads(mc_body) if st==200 else {}
+check("model-context authed=200", st==200 and mc.get("symbol")=="SPY" and "real_time_quote" in mc, "got %s" % st)
 st,_,_ = get(BASE + "/triggers")
 check("triggers anon=401", st==401, "got %s" % st)
 st,_,tbody = get(BASE + "/triggers", token=TOK)

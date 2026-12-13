@@ -63,6 +63,7 @@ let tradeBatch: Trade[] = []; // 成交批处理队列
 let isIntentionalClose = false; // 标记是否为主动关闭（切换币种/取消订阅）
 let connectionId = 0; // 连接 ID，用于处理竞态条件
 let pendingConnectTimer: ReturnType<typeof setTimeout> | null = null; // 延迟连接定时器
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null; // 自动重连定时器
 let lastReconnectAttemptTime = 0; // 上次重连尝试时间
 
 // 后台标签页降载：页面隐藏时宿主发 PAUSE（断开 WS，记着订阅的符号），
@@ -763,7 +764,11 @@ function scheduleReconnect(): void {
     const oldestTimestamp = reconnectTimestamps[0] || now;
     const waitTime = Math.max(60000 - (now - oldestTimestamp) + 1000, 5000); // 等到限流窗口过期 + 1秒
     log('info', 'ws', 'ws.waiting_for_rate_limit', { waitTime });
-    setTimeout(() => {
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+    }
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
       if (currentSymbol && (connectionState === 'reconnecting' || connectionState === 'disconnected')) {
         scheduleReconnect();
       }
@@ -789,7 +794,11 @@ function scheduleReconnect(): void {
   
   log('info', 'ws', 'ws.reconnect_scheduled', { delay, attempt: reconnectAttempts });
 
-  setTimeout(() => {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+  }
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
     if (currentSymbol && (connectionState === 'reconnecting' || connectionState === 'disconnected')) {
       reconnectWithRetainedData(currentSymbol);
     }
@@ -1046,10 +1055,14 @@ function stopReconnectMonitor(): void {
 }
 
 function disconnect(): void {
-  // 取消待处理的连接请求
+  // 取消待处理的连接与重连请求
   if (pendingConnectTimer) {
     clearTimeout(pendingConnectTimer);
     pendingConnectTimer = null;
+  }
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
   }
   
   stopHeartbeat();

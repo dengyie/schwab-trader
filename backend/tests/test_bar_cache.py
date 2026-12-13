@@ -904,3 +904,18 @@ def test_index_eviction_never_drops_a_fresh_window_ts(tmp_path):
     assert entry.fetched_at > 0, (
         "index eviction must not strip a resident fresh window's ts"
     )
+
+
+def test_ram_cache_retains_fresh_windows_beyond_hist_index_burst(tmp_path):
+    """Historical disk-segment indices live in _hist_order, separate from RAM _order."""
+    cache = BarCache(directory=str(tmp_path), max_entries=3)
+    for sym in ("SPY", "QQQ", "IWM"):
+        cache.put(sym, "15m", _bars())
+
+    for i in range(30):
+        cache.put("DIA", BarCache.hist_timeframe("15m", 1_000_000 + i * 900), _hist_bars(1_000_000 + i * 900, 5))
+
+    assert len(cache._order) == 3
+    for sym in ("SPY", "QQQ", "IWM"):
+        e = cache.get(sym, "15m")
+        assert e is not None and e.fetched_at > 0 and len(e.bars) > 0

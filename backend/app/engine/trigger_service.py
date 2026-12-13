@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from app.core.markets import is_market_open, market_of, resolve_symbol, tick_decimals, tick_size_for, round_to_tick
 from app.engine.base_broker import BaseBroker
 from app.engine.state_store import JsonStateStore
-from app.models.trading import Order, OrderSide, OrderType, Quote, utc_now
+from app.models.trading import Order, OrderSide, OrderStatus, OrderType, Quote, utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +59,7 @@ class PriceTrigger(BaseModel):
     ai_key_id: Optional[str] = None
     ai_proposal_id: Optional[str] = None
     ai_reason: Optional[str] = None
+    allow_margin: Optional[bool] = None
 
 
 def _observed_price(quote: Quote, source: str) -> float:
@@ -191,6 +192,7 @@ class TriggerService:
         ai_key_id: Optional[str] = None,
         ai_proposal_id: Optional[str] = None,
         ai_reason: Optional[str] = None,
+        allow_margin: Optional[bool] = None,
     ) -> PriceTrigger:
         ref = resolve_symbol(symbol)
         if ref is None:
@@ -245,6 +247,7 @@ class TriggerService:
                 ai_key_id=ai_key_id,
                 ai_proposal_id=ai_proposal_id,
                 ai_reason=ai_reason,
+                allow_margin=allow_margin,
             )
             self._triggers[trg.id] = trg
             self._prune_terminal_locked()
@@ -321,7 +324,11 @@ class TriggerService:
                 raw = pos.quantity * pct
             else:
                 portfolio = self._broker.get_portfolio()
-                power = max(float(portfolio.buying_power), float(portfolio.cash))
+                power = (
+                    float(portfolio.cash)
+                    if trg.allow_margin is False
+                    else max(float(portfolio.buying_power), float(portfolio.cash))
+                )
                 rate = float(portfolio.fx_rates.get(market.currency, 0.0) or 0.0)
                 if rate <= 0:
                     from app.engine.fx_service import _FALLBACK_PER_USD
@@ -420,17 +427,26 @@ class TriggerService:
                     if limit_p is not None and limit_p > 0:
                         tick = tick_size_for(market, limit_p)
                         limit_p = round(round_to_tick(limit_p, tick), max(6, tick_decimals(tick) + 2))
-                    submitted_order = self._broker.submit_order(
-                        symbol=snapshot.symbol,
-                        side=snapshot.side,
-                        order_type=snapshot.order_type,
-                        quantity=qty,
-                        price=limit_p if snapshot.order_type == OrderType.LIMIT else None,
-                        time_in_force=snapshot.time_in_force,
-                    )
+                    from app.engine.matching_engine import order_attribution_context
+
+                    with order_attribution_context(
+                        source=snapshot.source,
+                        ai_key_id=snapshot.ai_key_id,
+                        ai_proposal_id=snapshot.ai_proposal_id,
+                        ai_reason=snapshot.ai_reason,
+                    ):
+                        submitted_order = self._broker.submit_order(
+                            symbol=snapshot.symbol,
+                            side=snapshot.side,
+                            order_type=snapshot.order_type,
+                            quantity=qty,
+                            price=limit_p if snapshot.order_type == OrderType.LIMIT else None,
+                            time_in_force=snapshot.time_in_force,
+                        )
                     if snapshot.source == "ai" and submitted_order is not None:
                         submitted_order.source = "ai"
                         submitted_order.ai_key_id = snapshot.ai_key_id
+                        submitted_order.ai_proposal_id = snapshot.ai_proposal_id
                         submitted_order.ai_reason = snapshot.ai_reason
                 except Exception as exc:
                     err_msg = str(exc)
@@ -438,11 +454,16 @@ class TriggerService:
 
             with self._lock:
                 live = self._triggers.get(snapshot.id)
+                accepted_order = (
+                    submitted_order
+                    if (submitted_order is not None and submitted_order.status != OrderStatus.REJECTED)
+                    else None
+                )
                 if live is not None:
                     live.updated_at = utc_now()
-                    if submitted_order is not None:
+                    if accepted_order is not None:
                         live.status = "completed"
-                        live.triggered_order_id = submitted_order.order_id
+                        live.triggered_order_id = accepted_order.order_id
                         live.status_reason = None
                         if live.linked_trigger_id:
                             sibling = self._triggers.get(live.linked_trigger_id)
@@ -460,7 +481,11 @@ class TriggerService:
                         live.status_reason = blocked_by_guard
                     else:
                         live.status = "failed"
-                        live.status_reason = err_msg or "Execution failed"
+                        live.status_reason = (
+                            submitted_order.reject_reason
+                            if (submitted_order is not None and submitted_order.reject_reason)
+                            else (err_msg or "Execution failed")
+                        )
                     self._prune_terminal_locked()
                     self._flush_locked()
                     final_copy = live.model_copy(deep=True)
@@ -469,7 +494,7 @@ class TriggerService:
             fired_results.append(final_copy)
             for listener in self._fire_listeners:
                 try:
-                    listener(final_copy, submitted_order)
+                    listener(final_copy, accepted_order)
                 except Exception:
                     pass
 

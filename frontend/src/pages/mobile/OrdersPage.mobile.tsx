@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useCallback } from 'react';
 import { useTradingStore } from '../../store/tradingStore';
 import { useI18n } from '../../i18n';
 import { Icon } from '../../components/Icon';
@@ -209,24 +209,27 @@ export function MobileOrdersPage() {
   const orders = useTradingStore((state) => state.orders);
   const cancelOrder = useTradingStore((state) => state.cancelOrder);
 
-  const matchesSource = (o: PaperOrder) =>
-    sourceFilter === 'all' ? true : sourceFilter === 'ai' ? o.source === 'ai' : o.source !== 'ai';
+  const matchesSource = useCallback(
+    (o: PaperOrder) =>
+      sourceFilter === 'all' ? true : sourceFilter === 'ai' ? o.source === 'ai' : o.source !== 'ai',
+    [sourceFilter],
+  );
 
   const openOrders = useMemo(() =>
     orders.filter(o => ['pending', 'submitted', 'open', 'partial'].includes(o.status) && matchesSource(o))
       .sort((a, b) => b.createdAt - a.createdAt)
-  , [orders, sourceFilter]);
+  , [orders, matchesSource]);
 
   const historyOrders = useMemo(() =>
     orders.filter(o => ['filled', 'cancelled', 'rejected', 'expired', 'triggered'].includes(o.status) && matchesSource(o))
       .sort((a, b) => b.updatedAt - a.updatedAt)
-  , [orders, sourceFilter]);
+  , [orders, matchesSource]);
 
   const allTrades = useMemo(() =>
     orders.filter(o => o.fills.length > 0 && matchesSource(o))
       .flatMap(order => order.fills.map(fill => ({ fill, order })))
       .sort((a, b) => b.fill.time - a.fill.time)
-  , [orders, sourceFilter]);
+  , [orders, matchesSource]);
 
   const tabSegments = [
     { id: 'open' as const, label: t.orders?.open || 'Open', badge: openOrders.length || undefined },

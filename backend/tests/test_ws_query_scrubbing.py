@@ -5,7 +5,7 @@ the credential can be removed is the LogRecord itself.
 """
 import logging
 
-from app.main import _RedactWsQueryFilter, _configure_logging
+from app.main import _RedactAgentKeyFilter, _RedactWsQueryFilter, _configure_logging
 
 
 def make_record(message, args):
@@ -57,3 +57,20 @@ def test_configure_logging_installs_the_filter_once():
     filters = logging.getLogger("uvicorn.error").filters
     installed = [f for f in filters if isinstance(f, _RedactWsQueryFilter)]
     assert len(installed) == 1
+
+
+def test_agent_key_filter_scrubs_exc_info_tracebacks():
+    import sys
+
+    try:
+        raise ValueError("auth failed with key stk_agent_01234567.supersecretvalue here")
+    except ValueError:
+        exc_info = sys.exc_info()
+
+    record = logging.LogRecord(
+        "app.test", logging.ERROR, __file__, 1, "boom", None, exc_info
+    )
+    assert _RedactAgentKeyFilter().filter(record) is True
+    assert record.exc_text is not None
+    assert "supersecretvalue" not in record.exc_text
+    assert "stk_agent_[REDACTED]" in record.exc_text

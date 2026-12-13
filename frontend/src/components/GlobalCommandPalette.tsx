@@ -90,6 +90,7 @@ export function GlobalCommandPalette({ isOpen, onOpenChange }: GlobalCommandPale
         id: 'act:theme',
         label: isZh ? '切换深色 / 浅色主题' : 'Toggle Dark / Light Theme',
         hint: isZh ? '即时切换终端外观' : 'Switch color theme',
+        shortcut: 'T',
         icon: 'moon',
         group: actionGroup,
       },

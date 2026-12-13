@@ -1196,3 +1196,289 @@ def test_concurrent_approve_limit_drift_and_isolation(monkeypatch):
         st_after_reset = client.get("/api/ai/status", headers=OWNER_AUTH).json()
         assert st_after_reset["circuit_state"] == "CLOSED"
         assert st_after_reset["day_start_equity"] == 10000.0
+
+
+def test_parallel_agent_orders_serialized_respect_hourly_and_cash_caps():
+    from concurrent.futures import ThreadPoolExecutor
+
+    with TestClient(app) as client:
+        _set_quote("SPY", 100.0)
+        created = client.post(
+            "/api/ai/keys",
+            headers=OWNER_AUTH,
+            json={
+                "name": "parallel-cap-agent",
+                "scopes": ["market:read", "portfolio:read", "trade:propose", "trade:execute"],
+                "policy": {
+                    "execution_mode": "auto_strict",
+                    "allowed_markets": ["US"],
+                    "max_order_usd": 5000,
+                    "max_daily_volume_usd": 5000,
+                    "max_orders_per_hour": 2,
+                    "cooldown_seconds": 0,
+                },
+            },
+        ).json()
+        hdrs = {"X-AI-Key": created["raw_key"]}
+
+        def _submit(i: int) -> int:
+            return client.post(
+                "/api/orders",
+                headers=hdrs,
+                json={
+                    "symbol": "SPY",
+                    "side": "BUY",
+                    "order_type": "MARKET",
+                    "quantity": 1,
+                    "client_order_id": f"par-{i}",
+                    "ai_reason": f"Parallel order {i}",
+                },
+            ).status_code
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            codes = sorted(list(pool.map(_submit, range(4))))
+        assert codes == [200, 200, 429, 429]
+
+
+def test_cross_symbol_open_market_buy_prices_with_quote_fn():
+    from app.models.trading import Order
+
+    keys, _, guard = _make_isolated_guard()
+    rec, _ = keys.create_key(
+        AiKeyCreateRequest(
+            name="x-sym-res",
+            scopes=["market:read", "portfolio:read", "trade:propose", "trade:execute"],
+            policy=AiKeyPolicy(
+                execution_mode="auto_strict",
+                allowed_markets=["US"],
+                allow_margin=False,
+                max_order_usd=5000.0,
+                max_daily_volume_usd=10000.0,
+                max_position_pct=1.0,
+                cooldown_seconds=0,
+            ),
+        )
+    )
+    principal = AuthPrincipal(role="agent", auth_via="agent_key", key_id=rec.key_id, key_name=rec.name, scopes=set(rec.scopes))
+    portfolio = Portfolio(
+        cash=2000.50,
+        buying_power=4001.00,
+        total_equity=2000.50,
+        positions={},
+    )
+    open_nvda = Order(
+        order_id="ord_nvda_open",
+        symbol="NVDA",
+        side=OrderSide.BUY,
+        order_type=OrderType.MARKET,
+        quantity=10.0,
+        price=None,
+    )
+    quotes = {
+        "NVDA": Quote(symbol="NVDA", bid=199.5, ask=200.0, last=200.0),
+        "SPY": Quote(symbol="SPY", bid=1.99, ask=2.00, last=2.00),
+    }
+    res = guard.evaluate_order(
+        principal=principal,
+        raw_payload={"symbol": "SPY"},
+        symbol="SPY",
+        market_opt="US",
+        side=OrderSide.BUY,
+        order_type=OrderType.MARKET,
+        quantity=1.0,
+        price=None,
+        stop_price=None,
+        ai_reason="Cross-symbol cash check",
+        confidence=0.9,
+        quote=quotes["SPY"],
+        portfolio=portfolio,
+        fx_fn=lambda _c: 1.0,
+        open_orders=[open_nvda],
+        quote_fn=lambda sym: quotes.get(sym.upper()),
+        client_order_id="cid-x-sym",
+    )
+    assert res.outcome == "block"
+    assert res.block_code == "AI_MARGIN_FORBIDDEN"
+
+
+def test_drawdown_reset_circuit_rebaselines_day_start_equity():
+    with TestClient(app) as client:
+        # Trip circuit breaker by syncing drawdown on $90k vs $100k start
+        with ai_guard._lock:
+            ai_guard._config.day_anchor_utc = utc_now().strftime("%Y-%m-%d")
+            ai_guard._config.day_start_equity = 100_000.0
+        with ledger._lock:
+            ledger.portfolio.cash = 90_000.0
+        ai_guard.sync_daily_equity_baseline(ledger.get_portfolio())
+        assert ai_guard.get_config().circuit_state == "OPEN"
+
+        # Reset circuit via API passes current $90k portfolio and must NOT snap back to OPEN
+        reset_resp = client.post(
+            "/api/ai/circuit-breaker/reset",
+            headers=OWNER_AUTH,
+            json={"target_state": "CLOSED", "note": "Acknowledge loss"},
+        )
+        assert reset_resp.status_code == 200
+        assert reset_resp.json()["circuit_state"] == "CLOSED"
+
+        st_resp = client.get("/api/ai/status", headers=OWNER_AUTH)
+        assert st_resp.status_code == 200
+        body = st_resp.json()
+        assert body["circuit_state"] == "CLOSED"
+        assert body["day_start_equity"] == 90_000.0
+
+
+def test_model_context_hides_position_without_portfolio_read_scope():
+    with TestClient(app) as client:
+        _set_quote("SPY", 500.0)
+        # Owner establishes a SPY position
+        assert (
+            client.post(
+                "/api/orders",
+                headers=OWNER_AUTH,
+                json={"symbol": "SPY", "side": "BUY", "order_type": "MARKET", "quantity": 2},
+            ).status_code
+            == 200
+        )
+        market_only = client.post(
+            "/api/ai/keys",
+            headers=OWNER_AUTH,
+            json={
+                "name": "market-reader",
+                "scopes": ["market:read"],
+                "policy": {"allowed_markets": ["US"]},
+            },
+        ).json()
+        with_portfolio = client.post(
+            "/api/ai/keys",
+            headers=OWNER_AUTH,
+            json={
+                "name": "full-reader",
+                "scopes": ["market:read", "portfolio:read"],
+                "policy": {"allowed_markets": ["US"]},
+            },
+        ).json()
+
+        r_mkt = client.get("/api/market/model-context?symbol=SPY", headers={"X-AI-Key": market_only["raw_key"]})
+        r_full = client.get("/api/market/model-context?symbol=SPY", headers={"X-AI-Key": with_portfolio["raw_key"]})
+        assert r_mkt.status_code == 200 and r_mkt.json()["current_position"] is None
+        assert r_full.status_code == 200 and r_full.json()["current_position"]["shares"] == 2.0
+
+
+def test_synchronous_virtual_ai_fill_carries_attribution_inside_fill_listener():
+    observed = []
+
+    def _capture(trade, order):
+        observed.append((order.source, order.ai_key_id, order.ai_reason))
+
+    virtual_engine.register_fill_listener(_capture)
+    try:
+        with TestClient(app) as client:
+            _set_quote("SPY", 500.0)
+            key = client.post(
+                "/api/ai/keys",
+                headers=OWNER_AUTH,
+                json={
+                    "name": "us-sync-agent",
+                    "scopes": ["market:read", "portfolio:read", "trade:propose", "trade:execute"],
+                    "policy": {
+                        "execution_mode": "auto_strict",
+                        "allowed_markets": ["US"],
+                        "max_order_usd": 20000,
+                        "cooldown_seconds": 0,
+                    },
+                },
+            ).json()
+            resp = client.post(
+                "/api/orders",
+                headers={"X-AI-Key": key["raw_key"]},
+                json={
+                    "symbol": "SPY",
+                    "side": "BUY",
+                    "order_type": "MARKET",
+                    "quantity": 1,
+                    "client_order_id": "us-sync-1",
+                    "ai_reason": "US sync attribution test",
+                },
+            )
+            assert resp.status_code == 200
+            assert observed, "Synchronous fill listener must fire on virtual market fill"
+            src, kid, rsn = observed[-1]
+            assert src == "ai"
+            assert kid == key["key"]["key_id"]
+            assert rsn == "US sync attribution test"
+            attr = ai_audit_store.get_order_attribution(resp.json()["order_id"])
+            assert attr is not None and attr["source"] == "ai"
+    finally:
+        if _capture in virtual_engine.fill_listeners:
+            virtual_engine.fill_listeners.remove(_capture)
+
+
+def test_trigger_fire_syncs_allow_margin_and_checks_open_order_reservations():
+    from types import SimpleNamespace
+    from app.models.trading import Order
+
+    keys, _, guard = _make_isolated_guard()
+    rec, _ = keys.create_key(
+        AiKeyCreateRequest(
+            name="trg-fire-guard",
+            scopes=["market:read", "portfolio:read", "trade:propose", "trade:execute"],
+            policy=AiKeyPolicy(
+                execution_mode="auto_strict",
+                allowed_markets=["US"],
+                allow_margin=False,
+                allow_short_sell=False,
+                max_order_usd=5000.0,
+                max_daily_volume_usd=10000.0,
+                max_position_pct=0.90,
+                cooldown_seconds=0,
+            ),
+        )
+    )
+    portfolio = Portfolio(
+        cash=1000.0,
+        buying_power=4000.0,
+        total_equity=2000.0,
+        positions={},
+    )
+    # Trigger seeded with stale allow_margin=None should be synced to False from live policy.
+    trg = SimpleNamespace(
+        source="ai",
+        ai_key_id=rec.key_id,
+        symbol="SPY",
+        side=OrderSide.BUY,
+        order_type=OrderType.LIMIT,
+        limit_price=100.0,
+        threshold=100.0,
+        quantity_mode="percent",
+        quantity_value=50.0,
+        allow_margin=None,
+    )
+    # With no open orders: 50% of cash $1000 = $500 <= $1000 cash -> allowed & synced.
+    err_ok = guard.check_trigger_execution(
+        trg,
+        portfolio=portfolio,
+        quote=Quote(symbol="SPY", bid=99.0, ask=101.0, last=100.0),
+        fx_fn=lambda _c: 1.0,
+        open_orders=[],
+    )
+    assert err_ok is None
+    assert trg.allow_margin is False
+
+    # With an open BUY committing $700 cash -> $500 > $300 uncommitted cash -> blocked.
+    open_order = Order(
+        order_id="ord_open_qqq",
+        symbol="QQQ",
+        side=OrderSide.BUY,
+        order_type=OrderType.LIMIT,
+        quantity=7.0,
+        price=100.0,
+    )
+    err_blocked = guard.check_trigger_execution(
+        trg,
+        portfolio=portfolio,
+        quote=Quote(symbol="SPY", bid=99.0, ask=101.0, last=100.0),
+        fx_fn=lambda _c: 1.0,
+        open_orders=[open_order],
+    )
+    assert err_blocked is not None and "uncommitted cash" in err_blocked

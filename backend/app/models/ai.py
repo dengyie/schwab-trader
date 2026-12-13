@@ -17,7 +17,7 @@ ALL_AGENT_SCOPES: FrozenSet[str] = frozenset(
 
 ExecutionMode = Literal["dry_run", "hitl", "auto_with_overflow_hitl", "auto_strict"]
 CircuitState = Literal["CLOSED", "OPEN", "HALF_OPEN"]
-ProposalStatus = Literal["PENDING", "EXECUTED", "REJECTED", "EXPIRED"]
+ProposalStatus = Literal["PENDING", "EXECUTING", "EXECUTED", "REJECTED", "EXPIRED"]
 KeyStatus = Literal["active", "paused", "revoked"]
 
 

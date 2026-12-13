@@ -88,9 +88,21 @@ class AiRiskGuard:
             JsonStateStore(state_dir, "ai_config.json") if state_dir else None
         )
         self._lock = threading.RLock()
+        self._key_locks_guard = threading.Lock()
+        self._key_locks: Dict[str, threading.RLock] = {}
         self._config = AiGlobalControlConfig()
         self._event_listener = event_listener
         self._load_config()
+
+    def key_lock(self, key_id: Optional[str]) -> threading.RLock:
+        """Serialize quota/concentration/budget checks per Agent API key."""
+        bucket = (key_id or "__anon__").strip() or "__anon__"
+        with self._key_locks_guard:
+            lock = self._key_locks.get(bucket)
+            if lock is None:
+                lock = threading.RLock()
+                self._key_locks[bucket] = lock
+            return lock
 
     def set_event_listener(
         self, listener: Optional[Callable[[str, Dict[str, Any]], None]]
@@ -332,7 +344,11 @@ class AiRiskGuard:
                 reason_text="Circuit promoted HALF_OPEN -> CLOSED after successful execution",
             )
 
-    def reset_circuit(self, req: CircuitResetRequest) -> AiGlobalControlConfig:
+    def reset_circuit(
+        self,
+        req: CircuitResetRequest,
+        portfolio: Optional[Portfolio] = None,
+    ) -> AiGlobalControlConfig:
         with self._lock:
             snapshot = self._config.model_copy(deep=True)
             self._config.circuit_state = req.target_state
@@ -342,6 +358,11 @@ class AiRiskGuard:
                 self._config.circuit_reason = None
             else:
                 self._config.circuit_reason = req.note or "Reset to HALF_OPEN probe"
+            # Re-baseline drawdown reference after manual recovery so live
+            # equity below an earlier drawdown does not immediately re-trip OPEN.
+            if portfolio is not None and float(portfolio.total_equity) > 0:
+                self._config.day_anchor_utc = utc_now().strftime("%Y-%m-%d")
+                self._config.day_start_equity = float(portfolio.total_equity)
             if not self._save_config_locked():
                 self._config = snapshot
                 raise RuntimeError("Failed to persist circuit breaker state")
@@ -474,6 +495,125 @@ class AiRiskGuard:
             key_record=key_rec,
         )
 
+    def _open_order_reservations(
+        self,
+        *,
+        open_orders: Optional[List[Order]],
+        canon_sym: str,
+        default_currency: str,
+        portfolio: Portfolio,
+        ref_price: float,
+        usd_rate: float,
+        fx_fn: Optional[Callable[[str], float]],
+        quote_fn: Optional[Callable[[str], Optional[Quote]]],
+    ) -> tuple[float, float, float]:
+        """Compute uncommitted open-order USD buy and symbol-sell reservations."""
+        reserved_buy_usd = 0.0
+        reserved_buy_sym_usd = 0.0
+        reserved_sell_qty = 0.0
+        target_upper = canon_sym.upper()
+        for ord_obj in (open_orders or []):
+            if ord_obj.status in _TERMINAL_ORDER_STATUSES:
+                continue
+            rem_qty = max(0.0, float(ord_obj.quantity) - float(ord_obj.filled_quantity or 0.0))
+            if rem_qty <= 1e-9:
+                continue
+            ord_sym = ord_obj.symbol.upper()
+            ord_px = float(ord_obj.price or ord_obj.stop_price or 0.0)
+            if ord_px <= 0:
+                if quote_fn is not None:
+                    try:
+                        ord_px = self._quote_spot_price(quote_fn(ord_sym), ord_obj.side)
+                    except Exception:
+                        ord_px = 0.0
+                if ord_px <= 0 and portfolio.positions:
+                    pos = portfolio.positions.get(ord_sym) or portfolio.positions.get(ord_obj.symbol)
+                    if pos is not None:
+                        ord_px = float(pos.current_price or pos.avg_cost or 0.0)
+                if ord_px <= 0 and ord_sym == target_upper:
+                    ord_px = float(ref_price or 0.0)
+            ord_ccy = getattr(ord_obj, "currency", None)
+            if not ord_ccy:
+                ord_ref = resolve_symbol(ord_sym)
+                ord_ccy = ord_ref.market.currency if ord_ref is not None else default_currency
+            ord_fx = self._usd_per_unit(portfolio, ord_ccy, fx_fn)
+            eff_fx = ord_fx if ord_fx > 0 else (usd_rate if ord_sym == target_upper else 0.0)
+            if ord_obj.side == OrderSide.BUY:
+                ord_usd = rem_qty * ord_px * eff_fx
+                reserved_buy_usd += ord_usd
+                if ord_sym == target_upper:
+                    reserved_buy_sym_usd += ord_usd
+            elif ord_obj.side == OrderSide.SELL and ord_sym == target_upper:
+                reserved_sell_qty += rem_qty
+        return reserved_buy_usd, reserved_buy_sym_usd, reserved_sell_qty
+
+    def _capital_check_error(
+        self,
+        *,
+        side: OrderSide,
+        canon_sym: str,
+        portfolio: Portfolio,
+        held_pos: Any,
+        eff_qty: float,
+        estimated_usd: float,
+        ref_price: float,
+        usd_rate: float,
+        policy: Any,
+        reserved_buy_usd: float,
+        reserved_buy_sym_usd: float,
+        reserved_sell_qty: float,
+    ) -> Optional[tuple[int, str, str]]:
+        """Validate margin, concentration, and short-sell constraints uniformly."""
+        avail_cash = max(0.0, float(portfolio.cash) - reserved_buy_usd)
+        total_eq = max(1.0, float(portfolio.total_equity))
+        if side == OrderSide.BUY:
+            if not policy.allow_margin and estimated_usd > avail_cash + 1e-6:
+                return (
+                    403,
+                    "AI_MARGIN_FORBIDDEN",
+                    f"Order ${estimated_usd:.2f} exceeds uncommitted cash ${avail_cash:.2f} (allow_margin=false)",
+                )
+            cur_pos_usd = portfolio.position_usd(held_pos) if held_pos else 0.0
+            projected_pct = (cur_pos_usd + reserved_buy_sym_usd + estimated_usd) / total_eq
+            if projected_pct > policy.max_position_pct + 1e-9:
+                return (
+                    403,
+                    "AI_CONCENTRATION_LIMIT",
+                    (
+                        f"Projected {canon_sym} allocation {projected_pct * 100:.1f}% "
+                        f"exceeds max_position_pct {policy.max_position_pct * 100:.1f}%"
+                    ),
+                )
+            return None
+
+        held_qty = held_pos.quantity if held_pos else 0.0
+        avail_sell_qty = max(0.0, held_qty - reserved_sell_qty)
+        if not policy.allow_short_sell and (avail_sell_qty <= 1e-9 or eff_qty > avail_sell_qty + 1e-9):
+            return (
+                403,
+                "AI_SHORT_SELL_FORBIDDEN",
+                f"Sell quantity {eff_qty:g} exceeds uncommitted held {avail_sell_qty:g} (allow_short_sell=false)",
+            )
+        if policy.allow_short_sell and eff_qty > avail_sell_qty + 1e-9:
+            short_excess_usd = (eff_qty - avail_sell_qty) * max(0.0, ref_price) * usd_rate
+            if not policy.allow_margin and short_excess_usd > avail_cash + 1e-6:
+                return (
+                    403,
+                    "AI_MARGIN_FORBIDDEN",
+                    f"Short exposure ${short_excess_usd:.2f} exceeds uncommitted cash ${avail_cash:.2f} (allow_margin=false)",
+                )
+            short_pct = short_excess_usd / total_eq
+            if short_pct > policy.max_position_pct + 1e-9:
+                return (
+                    403,
+                    "AI_CONCENTRATION_LIMIT",
+                    (
+                        f"Projected short {canon_sym} exposure {short_pct * 100:.1f}% "
+                        f"exceeds max_position_pct {policy.max_position_pct * 100:.1f}%"
+                    ),
+                )
+        return None
+
     # -- Core 7-Layer Order Evaluation ------------------------------------
     def evaluate_order(
         self,
@@ -493,6 +633,7 @@ class AiRiskGuard:
         portfolio: Optional[Portfolio],
         fx_fn: Optional[Callable[[str], float]],
         open_orders: Optional[List[Order]] = None,
+        quote_fn: Optional[Callable[[str], Optional[Quote]]] = None,
         client_ip: Optional[str] = None,
         dry_run_requested: bool = False,
         client_order_id: Optional[str] = None,
@@ -781,125 +922,45 @@ class AiRiskGuard:
             )
 
         if portfolio is not None:
-            reserved_buy_usd = 0.0
-            reserved_buy_sym_usd = 0.0
-            reserved_sell_qty = 0.0
-            for ord_obj in (open_orders or []):
-                if ord_obj.status in _TERMINAL_ORDER_STATUSES:
-                    continue
-                rem_qty = max(0.0, float(ord_obj.quantity) - float(ord_obj.filled_quantity or 0.0))
-                if rem_qty <= 1e-9:
-                    continue
-                ord_px = float(ord_obj.price or ord_obj.stop_price or ref_price or 0.0)
-                ord_ccy = getattr(ord_obj, "currency", None) or currency
-                ord_fx = self._usd_per_unit(portfolio, ord_ccy, fx_fn)
-                if ord_obj.side == OrderSide.BUY:
-                    ord_usd = rem_qty * ord_px * (ord_fx if ord_fx > 0 else usd_rate)
-                    reserved_buy_usd += ord_usd
-                    if ord_obj.symbol.upper() == canon_sym.upper():
-                        reserved_buy_sym_usd += ord_usd
-                elif ord_obj.side == OrderSide.SELL and ord_obj.symbol.upper() == canon_sym.upper():
-                    reserved_sell_qty += rem_qty
-
-            if side == OrderSide.BUY:
-                avail_cash = max(0.0, float(portfolio.cash) - reserved_buy_usd)
-                if not policy.allow_margin and estimated_usd > avail_cash + 1e-6:
-                    return self._block(
-                        principal=principal,
-                        key_rec=key_rec,
-                        action="order.submit",
-                        symbol=canon_sym,
-                        market=market_code,
-                        status_code=403,
-                        block_code="AI_MARGIN_FORBIDDEN",
-                        detail=(
-                            f"Order ${estimated_usd:.2f} exceeds uncommitted cash ${avail_cash:.2f} "
-                            "(allow_margin=false)"
-                        ),
-                        estimated_usd=estimated_usd,
-                        client_ip=client_ip,
-                        count_circuit_failure=True,
-                    )
-                cur_pos_usd = (
-                    portfolio.position_usd(held_pos) if held_pos else 0.0
+            reserved_buy_usd, reserved_buy_sym_usd, reserved_sell_qty = self._open_order_reservations(
+                open_orders=open_orders,
+                canon_sym=canon_sym,
+                default_currency=currency,
+                portfolio=portfolio,
+                ref_price=ref_price,
+                usd_rate=usd_rate,
+                fx_fn=fx_fn,
+                quote_fn=quote_fn,
+            )
+            cap_err = self._capital_check_error(
+                side=side,
+                canon_sym=canon_sym,
+                portfolio=portfolio,
+                held_pos=held_pos,
+                eff_qty=quantity,
+                estimated_usd=estimated_usd,
+                ref_price=ref_price,
+                usd_rate=usd_rate,
+                policy=policy,
+                reserved_buy_usd=reserved_buy_usd,
+                reserved_buy_sym_usd=reserved_buy_sym_usd,
+                reserved_sell_qty=reserved_sell_qty,
+            )
+            if cap_err is not None:
+                status_code, block_code, detail = cap_err
+                return self._block(
+                    principal=principal,
+                    key_rec=key_rec,
+                    action="order.submit",
+                    symbol=canon_sym,
+                    market=market_code,
+                    status_code=status_code,
+                    block_code=block_code,
+                    detail=detail,
+                    estimated_usd=estimated_usd,
+                    client_ip=client_ip,
+                    count_circuit_failure=True,
                 )
-                total_eq = max(1.0, float(portfolio.total_equity))
-                projected_pct = (cur_pos_usd + reserved_buy_sym_usd + estimated_usd) / total_eq
-                if projected_pct > policy.max_position_pct + 1e-9:
-                    return self._block(
-                        principal=principal,
-                        key_rec=key_rec,
-                        action="order.submit",
-                        symbol=canon_sym,
-                        market=market_code,
-                        status_code=403,
-                        block_code="AI_CONCENTRATION_LIMIT",
-                        detail=(
-                            f"Projected {canon_sym} allocation {projected_pct * 100:.1f}% "
-                            f"exceeds max_position_pct {policy.max_position_pct * 100:.1f}%"
-                        ),
-                        estimated_usd=estimated_usd,
-                        client_ip=client_ip,
-                        count_circuit_failure=True,
-                    )
-            else:
-                held_qty = held_pos.quantity if held_pos else 0.0
-                avail_sell_qty = max(0.0, held_qty - reserved_sell_qty)
-                if not policy.allow_short_sell and quantity > avail_sell_qty + 1e-9:
-                    return self._block(
-                        principal=principal,
-                        key_rec=key_rec,
-                        action="order.submit",
-                        symbol=canon_sym,
-                        market=market_code,
-                        status_code=403,
-                        block_code="AI_SHORT_SELL_FORBIDDEN",
-                        detail=(
-                            f"Sell quantity {quantity} exceeds uncommitted held {avail_sell_qty} "
-                            "(allow_short_sell=false)"
-                        ),
-                        estimated_usd=estimated_usd,
-                        client_ip=client_ip,
-                        count_circuit_failure=True,
-                    )
-                if policy.allow_short_sell and quantity > avail_sell_qty + 1e-9:
-                    short_excess_usd = (quantity - avail_sell_qty) * ref_price * usd_rate
-                    if not policy.allow_margin and short_excess_usd > max(0.0, float(portfolio.cash)) + 1e-6:
-                        return self._block(
-                            principal=principal,
-                            key_rec=key_rec,
-                            action="order.submit",
-                            symbol=canon_sym,
-                            market=market_code,
-                            status_code=403,
-                            block_code="AI_MARGIN_FORBIDDEN",
-                            detail=(
-                                f"Short exposure ${short_excess_usd:.2f} exceeds cash ${portfolio.cash:.2f} "
-                                "(allow_margin=false)"
-                            ),
-                            estimated_usd=estimated_usd,
-                            client_ip=client_ip,
-                            count_circuit_failure=True,
-                        )
-                    total_eq = max(1.0, float(portfolio.total_equity))
-                    short_pct = short_excess_usd / total_eq
-                    if short_pct > policy.max_position_pct + 1e-9:
-                        return self._block(
-                            principal=principal,
-                            key_rec=key_rec,
-                            action="order.submit",
-                            symbol=canon_sym,
-                            market=market_code,
-                            status_code=403,
-                            block_code="AI_CONCENTRATION_LIMIT",
-                            detail=(
-                                f"Projected short {canon_sym} exposure {short_pct * 100:.1f}% "
-                                f"exceeds max_position_pct {policy.max_position_pct * 100:.1f}%"
-                            ),
-                            estimated_usd=estimated_usd,
-                            client_ip=client_ip,
-                            count_circuit_failure=True,
-                        )
         checks.append(f"fx_capital(${estimated_usd:.2f}):ok")
 
         # Gate 7: Execution Mode Routing (Scope overrides policy!)
@@ -1019,6 +1080,8 @@ class AiRiskGuard:
         portfolio: Optional[Portfolio],
         fx_fn: Optional[Callable[[str], float]],
         active_ai_triggers_count: int,
+        open_orders: Optional[List[Order]] = None,
+        quote_fn: Optional[Callable[[str], Optional[Quote]]] = None,
         client_ip: Optional[str] = None,
         dry_run_requested: bool = False,
     ) -> GuardEvaluation:
@@ -1245,13 +1308,37 @@ class AiRiskGuard:
         if q_mode == "percent":
             if side == OrderSide.SELL:
                 base_usd = portfolio.position_usd(held_pos) if (portfolio and held_pos and held_pos.quantity > 1e-9) else 0.0
+                eff_qty = (held_pos.quantity * (quantity_value / 100.0)) if (portfolio and held_pos and held_pos.quantity > 1e-9) else 0.0
             else:
                 if portfolio is None:
                     base_usd = 0.0
                 else:
                     base_usd = float(portfolio.cash) if not policy.allow_margin else max(float(portfolio.buying_power), float(portfolio.cash))
+                px_buf = float(limit_price) if (order_type == OrderType.LIMIT and limit_price and limit_price > 0) else (ref_price * 1.05)
+                eff_qty = ((base_usd * (quantity_value / 100.0)) / (px_buf * usd_rate)) if (px_buf > 0 and usd_rate > 0) else 0.0
             estimated_usd = round(base_usd * (quantity_value / 100.0), 2)
+            if (
+                portfolio is not None
+                and not ref.market.supports_fractional
+                and eff_qty > 0
+                and eff_qty < max(1, ref.market.lot_size)
+            ):
+                lot = max(1, ref.market.lot_size)
+                return self._block(
+                    principal=principal,
+                    key_rec=key_rec,
+                    action="trigger.create",
+                    symbol=canon_sym,
+                    market=market_code,
+                    status_code=400,
+                    block_code="MARKET_RULE_REJECTED",
+                    detail=f"Percent trigger quantity resolves below 1 board lot ({lot}) for {canon_sym}",
+                    estimated_usd=estimated_usd,
+                    client_ip=client_ip,
+                    count_circuit_failure=True,
+                )
         else:
+            eff_qty = float(quantity_value)
             estimated_usd = round(quantity_value * max(0.0, ref_price) * usd_rate, 2)
 
         if estimated_usd > policy.max_order_usd:
@@ -1287,52 +1374,44 @@ class AiRiskGuard:
             )
 
         if portfolio is not None:
-            if side == OrderSide.BUY:
-                if not policy.allow_margin and estimated_usd > portfolio.cash + 1e-6:
-                    return self._block(
-                        principal=principal,
-                        key_rec=key_rec,
-                        action="trigger.create",
-                        symbol=canon_sym,
-                        market=market_code,
-                        status_code=403,
-                        block_code="AI_MARGIN_FORBIDDEN",
-                        detail=f"Trigger ${estimated_usd:.2f} exceeds cash ${portfolio.cash:.2f} (allow_margin=false)",
-                        estimated_usd=estimated_usd,
-                        client_ip=client_ip,
-                    )
-                cur_pos_usd = portfolio.position_usd(held_pos) if held_pos else 0.0
-                total_eq = max(1.0, float(portfolio.total_equity))
-                projected_pct = (cur_pos_usd + estimated_usd) / total_eq
-                if projected_pct > policy.max_position_pct + 1e-9:
-                    return self._block(
-                        principal=principal,
-                        key_rec=key_rec,
-                        action="trigger.create",
-                        symbol=canon_sym,
-                        market=market_code,
-                        status_code=403,
-                        block_code="AI_CONCENTRATION_LIMIT",
-                        detail=f"Projected {canon_sym} allocation {projected_pct * 100:.1f}% exceeds max_position_pct {policy.max_position_pct * 100:.1f}%",
-                        estimated_usd=estimated_usd,
-                        client_ip=client_ip,
-                    )
-            else:
-                held_qty = held_pos.quantity if held_pos else 0.0
-                sell_qty = (held_qty * (quantity_value / 100.0)) if q_mode == "percent" else quantity_value
-                if not policy.allow_short_sell and (held_qty <= 1e-9 or sell_qty > held_qty + 1e-9):
-                    return self._block(
-                        principal=principal,
-                        key_rec=key_rec,
-                        action="trigger.create",
-                        symbol=canon_sym,
-                        market=market_code,
-                        status_code=403,
-                        block_code="AI_SHORT_SELL_FORBIDDEN",
-                        detail=f"Sell trigger requires held position >= {sell_qty:g} (allow_short_sell=false)",
-                        estimated_usd=estimated_usd,
-                        client_ip=client_ip,
-                    )
+            reserved_buy_usd, reserved_buy_sym_usd, reserved_sell_qty = self._open_order_reservations(
+                open_orders=open_orders,
+                canon_sym=canon_sym,
+                default_currency=currency,
+                portfolio=portfolio,
+                ref_price=ref_price,
+                usd_rate=usd_rate,
+                fx_fn=fx_fn,
+                quote_fn=quote_fn,
+            )
+            cap_err = self._capital_check_error(
+                side=side,
+                canon_sym=canon_sym,
+                portfolio=portfolio,
+                held_pos=held_pos,
+                eff_qty=eff_qty,
+                estimated_usd=estimated_usd,
+                ref_price=ref_price,
+                usd_rate=usd_rate,
+                policy=policy,
+                reserved_buy_usd=reserved_buy_usd,
+                reserved_buy_sym_usd=reserved_buy_sym_usd,
+                reserved_sell_qty=reserved_sell_qty,
+            )
+            if cap_err is not None:
+                status_code, block_code, detail = cap_err
+                return self._block(
+                    principal=principal,
+                    key_rec=key_rec,
+                    action="trigger.create",
+                    symbol=canon_sym,
+                    market=market_code,
+                    status_code=status_code,
+                    block_code=block_code,
+                    detail=detail,
+                    estimated_usd=estimated_usd,
+                    client_ip=client_ip,
+                )
 
         if dry_run_requested or policy.execution_mode == "dry_run":
             return GuardEvaluation(
@@ -1422,6 +1501,8 @@ class AiRiskGuard:
         portfolio: Optional[Portfolio] = None,
         quote: Optional[Quote] = None,
         fx_fn: Optional[Callable[[str], float]] = None,
+        open_orders: Optional[List[Order]] = None,
+        quote_fn: Optional[Callable[[str], Optional[Quote]]] = None,
     ) -> Optional[str]:
         """Fire-time secondary risk gate for armed AI triggers.
 
@@ -1451,6 +1532,11 @@ class AiRiskGuard:
             return "Blocked at fire time: broker portfolio unavailable"
 
         policy = key_rec.policy
+        # Keep trigger's fire-time quantity resolver aligned with live margin policy.
+        try:
+            trigger.allow_margin = policy.allow_margin
+        except Exception:
+            pass
         ref = resolve_symbol(trigger.symbol)
         if ref is None:
             return f"Blocked at fire time: invalid symbol {trigger.symbol!r}"
@@ -1486,7 +1572,8 @@ class AiRiskGuard:
                     else max(float(portfolio.buying_power), float(portfolio.cash))
                 )
                 est_usd = power * pct
-                eff_qty = (est_usd / (price_guess * usd_rate)) if (price_guess > 0 and usd_rate > 0) else 0.0
+                px_buf = float(trigger.limit_price) if (trigger.order_type == OrderType.LIMIT and trigger.limit_price) else (price_guess * 1.05)
+                eff_qty = (est_usd / (px_buf * usd_rate)) if (px_buf > 0 and usd_rate > 0) else 0.0
 
         if est_usd > policy.max_order_usd:
             return f"Blocked at fire time: order notional ${est_usd:.2f} exceeds max_order_usd ${policy.max_order_usd:.2f}"
@@ -1498,17 +1585,32 @@ class AiRiskGuard:
                 f"${policy.max_daily_volume_usd:.2f} exceeded"
             )
 
-        if trigger.side == OrderSide.BUY:
-            if not policy.allow_margin and est_usd > portfolio.cash + 1e-6:
-                return f"Blocked at fire time: notional ${est_usd:.2f} exceeds cash ${portfolio.cash:.2f} (allow_margin=false)"
-            cur_pos_usd = portfolio.position_usd(held_pos) if held_pos else 0.0
-            total_eq = max(1.0, float(portfolio.total_equity))
-            if ((cur_pos_usd + est_usd) / total_eq) > policy.max_position_pct + 1e-9:
-                return f"Blocked at fire time: projected concentration exceeds max_position_pct {policy.max_position_pct * 100:.1f}%"
-        else:
-            held_qty = held_pos.quantity if held_pos else 0.0
-            if not policy.allow_short_sell and eff_qty > held_qty + 1e-9:
-                return f"Blocked at fire time: sell qty {eff_qty:g} exceeds held {held_qty:g} (allow_short_sell=false)"
+        reserved_buy_usd, reserved_buy_sym_usd, reserved_sell_qty = self._open_order_reservations(
+            open_orders=open_orders,
+            canon_sym=canon_sym,
+            default_currency=currency,
+            portfolio=portfolio,
+            ref_price=price_guess,
+            usd_rate=usd_rate,
+            fx_fn=fx_fn,
+            quote_fn=quote_fn,
+        )
+        cap_err = self._capital_check_error(
+            side=trigger.side,
+            canon_sym=canon_sym,
+            portfolio=portfolio,
+            held_pos=held_pos,
+            eff_qty=eff_qty,
+            estimated_usd=est_usd,
+            ref_price=price_guess,
+            usd_rate=usd_rate,
+            policy=policy,
+            reserved_buy_usd=reserved_buy_usd,
+            reserved_buy_sym_usd=reserved_buy_sym_usd,
+            reserved_sell_qty=reserved_sell_qty,
+        )
+        if cap_err is not None:
+            return f"Blocked at fire time: {cap_err[2]}"
         return None
 
     def validate_proposal_for_approval(

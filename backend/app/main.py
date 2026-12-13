@@ -18,7 +18,7 @@ from app.core.auth import token_matches
 from app.core.ai_auth import AiKeyStore, is_agent_key_token
 from app.core.markets import MARKETS, resolve_symbol
 from app.models.trading import (
-    Quote, Bar, Trade, Order
+    Quote, Bar, Trade, Order, OrderStatus
 )
 from app.engine.portfolio_ledger import PortfolioLedger
 from app.engine.matching_engine import VirtualMatchingEngine
@@ -88,6 +88,11 @@ class _RedactAgentKeyFilter(logging.Filter):
                 record.args = tuple(cleaned)
             elif isinstance(record.args, dict):
                 record.args = {k: self._scrub(v) for k, v in record.args.items()}
+        if record.exc_info and not record.exc_text:
+            try:
+                record.exc_text = logging.Formatter().formatException(record.exc_info)
+            except Exception:
+                record.exc_text = None
         if record.exc_text and "stk_agent_" in record.exc_text:
             record.exc_text = _AGENT_KEY_SECRET_RE.sub("stk_agent_[REDACTED]", record.exc_text)
         return True
@@ -244,6 +249,13 @@ def _trigger_pre_execute_guard(trg) -> str | None:
     except Exception:
         return "Blocked at fire time: broker portfolio unavailable"
     try:
+        open_orders = [
+            o for o in broker.get_orders()
+            if o.status in (OrderStatus.PENDING, OrderStatus.PARTIALLY_FILLED)
+        ]
+    except Exception:
+        open_orders = []
+    try:
         quote = feed.get_latest_quote(trg.symbol)
     except Exception:
         quote = None
@@ -252,6 +264,8 @@ def _trigger_pre_execute_guard(trg) -> str | None:
         portfolio=portfolio,
         quote=quote,
         fx_fn=fx.usd_per_unit,
+        open_orders=open_orders,
+        quote_fn=feed.get_latest_quote,
     )
 
 
@@ -390,7 +404,7 @@ def on_trigger_fired(trigger, order: Order | None) -> None:
                 source="ai",
                 ai_key_id=key_id,
                 ai_key_name=key_rec.name if key_rec else None,
-                proposal_id=None,
+                proposal_id=getattr(trigger, "ai_proposal_id", None),
                 ai_reason=getattr(trigger, "ai_reason", None),
                 symbol=order.symbol,
                 market=getattr(order, "market", getattr(trigger, "market", "US")),
@@ -425,7 +439,11 @@ def on_trigger_fired(trigger, order: Order | None) -> None:
                 key_prefix=key_rec.key_prefix if key_rec else None,
                 symbol=trigger.symbol,
                 market=getattr(trigger, "market", "US"),
-                block_code="TRIGGER_FIRE_BLOCKED",
+                block_code=(
+                    "TRIGGER_FIRE_REJECTED"
+                    if getattr(trigger, "status", None) == "failed"
+                    else "TRIGGER_FIRE_BLOCKED"
+                ),
                 reason_text=getattr(trigger, "status_reason", None) or "Blocked at fire time",
                 related_id=getattr(trigger, "id", None),
             )
@@ -495,14 +513,12 @@ async def lifespan(app: FastAPI):
         purpose: the set only grows by symbols the user actually traded,
         and deactivating here would fight the websocket lifecycle.
         """
-        from app.core.markets import market_of
         while True:
             try:
                 await asyncio.sleep(60)
                 active_needed = set(virtual_engine.resting_order_symbols()) | set(trigger_service.armed_symbols())
                 for sym in active_needed:
-                    if market_of(sym).code != "US":
-                        feed.activate(sym)
+                    feed.activate(sym)
             except asyncio.CancelledError:
                 return
             except Exception:
@@ -737,6 +753,13 @@ async def websocket_endpoint(websocket: WebSocket):
             return
         auth_via = "frame"
 
+    # Re-verify key status immediately before registering the socket so a revoke
+    # during the async handshake window cannot attach a zombie subscription.
+    if principal_role == "agent" and principal_key_id:
+        live_key = ai_key_store.get_key(principal_key_id)
+        if live_key is None or live_key.status != "active":
+            await ws_manager.close(websocket, code=4403, reason="key revoked or inactive")
+            return
     logger.info(
         "WebSocket connected (auth via %s, clients=%d)",
         auth_via,

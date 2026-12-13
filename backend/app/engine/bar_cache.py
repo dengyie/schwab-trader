@@ -117,6 +117,7 @@ class BarCache:
         self.max_entries = max_entries
         self._ttl_for = ttl_for or (lambda _tf: 60.0)
         self._order: "OrderedDict[str, None]" = OrderedDict()
+        self._hist_order: "OrderedDict[str, None]" = OrderedDict()
         self._lock = threading.RLock()
         self._events: Dict[str, threading.Event] = {}
         self._cooldown_until: Dict[str, float] = {}
@@ -239,8 +240,8 @@ class BarCache:
                 # stored — get() will load them from disk on demand.
                 self.fetched_at.setdefault(sym, {})[tf] = ts
                 key = self._key(sym, tf)
-                self._order[key] = None
-                self._order.move_to_end(key)
+                self._hist_order[key] = None
+                self._hist_order.move_to_end(key)
                 self._evict_index_locked()
         else:
             with self._lock:
@@ -285,25 +286,16 @@ class BarCache:
     def _evict_index_locked(self) -> None:
         """Evict LRU index entries (fetched_at only, no bars to drop).
 
-        Used for disk-only historical segments: the index entry costs a few
-        bytes, so it gets a much larger budget than the bar LRU — enough to
-        cover every segment the walker ever wrote (capped on disk anyway).
-        Only index-only keys are candidates: popping a fresh-window key here
-        would drop its fetched_at while its bars stay resident, and a
-        0.0-freshness hit sends every reader into a pointless background
-        refresh (the entry is right there in ``bars``). Fresh keys age out
-        through ``_evict_locked`` at the bar budget instead.
+        Uses a dedicated OrderedDict ``_hist_order`` so disk-only segment
+        indices never displace RAM-resident fresh windows in ``_order``.
         """
         cap = self.max_entries * 8
-        candidates = [
-            k for k in self._order
-            if self.is_hist_timeframe(k.split(":", 1)[1])
-        ]
-        while len(candidates) > cap:
-            old_key = candidates.pop(0)
-            self._order.pop(old_key, None)
+        while len(self._hist_order) > cap:
+            old_key, _ = self._hist_order.popitem(last=False)
             old_sym, old_tf = old_key.split(":", 1)
             self.fetched_at.get(old_sym, {}).pop(old_tf, None)
+            if not self.bars.get(old_sym) and not self.fetched_at.get(old_sym):
+                self.fetched_at.pop(old_sym, None)
 
     # -- single-flight ---------------------------------------------------
     def begin_refresh(self, symbol: str, timeframe: str) -> bool:
@@ -452,8 +444,8 @@ class BarCache:
             with self._lock:
                 self.fetched_at.setdefault(symbol.upper(), {})[timeframe.lower()] = ts
                 key = self._key(symbol, timeframe)
-                self._order[key] = None
-                self._order.move_to_end(key)
+                self._hist_order[key] = None
+                self._hist_order.move_to_end(key)
                 self._evict_index_locked()
             return CacheEntry(bars=bars, fetched_at=ts)
         with self._lock:

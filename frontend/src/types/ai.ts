@@ -1,7 +1,7 @@
 export type AgentScope = 'market:read' | 'portfolio:read' | 'trade:propose' | 'trade:execute';
 export type ExecutionMode = 'dry_run' | 'hitl' | 'auto_with_overflow_hitl' | 'auto_strict';
 export type CircuitState = 'CLOSED' | 'OPEN' | 'HALF_OPEN';
-export type ProposalStatus = 'PENDING' | 'EXECUTED' | 'REJECTED' | 'EXPIRED';
+export type ProposalStatus = 'PENDING' | 'EXECUTING' | 'EXECUTED' | 'REJECTED' | 'EXPIRED';
 export type KeyStatus = 'active' | 'paused' | 'revoked';
 
 export interface AiKeyPolicy {

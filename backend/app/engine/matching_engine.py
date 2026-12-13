@@ -16,11 +16,12 @@ after the fill had already been booked, inviting a duplicate retry.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import logging
 import threading
 import time
 import uuid
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, Iterator, List, Optional
 
 from app.core.markets import (
     is_market_open,
@@ -47,6 +48,33 @@ from app.engine.base_broker import BaseBroker
 from app.engine.state_store import JsonStateStore
 
 logger = logging.getLogger(__name__)
+_PENDING_ORDER_ATTR = threading.local()
+
+
+@contextmanager
+def order_attribution_context(
+    *,
+    source: str = "human",
+    ai_key_id: Optional[str] = None,
+    ai_proposal_id: Optional[str] = None,
+    ai_reason: Optional[str] = None,
+) -> Iterator[None]:
+    """Attach source/AI attribution metadata on the current thread across broker.submit_order."""
+    prev = getattr(_PENDING_ORDER_ATTR, "payload", None)
+    _PENDING_ORDER_ATTR.payload = {
+        "source": source,
+        "ai_key_id": ai_key_id,
+        "ai_proposal_id": ai_proposal_id,
+        "ai_reason": ai_reason,
+    }
+    try:
+        yield
+    finally:
+        _PENDING_ORDER_ATTR.payload = prev
+
+
+def current_order_attribution() -> Optional[Dict[str, Optional[str]]]:
+    return getattr(_PENDING_ORDER_ATTR, "payload", None)
 
 # Bump when the snapshot layout changes incompatibly; older files are ignored.
 # v1 files may also carry a ``trades`` key, which is no longer written (fills
@@ -360,6 +388,7 @@ class VirtualMatchingEngine(BaseBroker):
                     "session opens"
                 )
 
+            attr = current_order_attribution()
             order = Order(
                 order_id=f"ord_{uuid.uuid4().hex[:12]}",
                 symbol=canonical,
@@ -374,6 +403,10 @@ class VirtualMatchingEngine(BaseBroker):
                 updated_at=utc_now(),
                 market=market.code,
                 currency=market.currency,
+                source=(attr.get("source") if attr and attr.get("source") in ("human", "ai") else "human"),  # type: ignore[arg-type]
+                ai_key_id=attr.get("ai_key_id") if attr else None,
+                ai_proposal_id=attr.get("ai_proposal_id") if attr else None,
+                ai_reason=attr.get("ai_reason") if attr else None,
             )
             self.orders[order.order_id] = order
             self._mark_dirty()
@@ -470,9 +503,9 @@ class VirtualMatchingEngine(BaseBroker):
                 self._mark_dirty()
                 return None
 
-            if order.side == OrderSide.BUY and quote.last <= order.price:
+            if order.side == OrderSide.BUY and quote.last > 0 and quote.last <= order.price:
                 fill_price = min(quote.last, order.price)
-            elif order.side == OrderSide.SELL and quote.last >= order.price:
+            elif order.side == OrderSide.SELL and quote.last > 0 and quote.last >= order.price:
                 fill_price = max(quote.last, order.price)
 
         elif order.order_type == OrderType.STOP:
@@ -486,13 +519,13 @@ class VirtualMatchingEngine(BaseBroker):
             # stop_price, then fill like a limit (same fill-at-improvement
             # simplification the LIMIT branch makes). Without a price it is
             # a stop-market: fill at the trigger quote ± slippage.
-            if order.side == OrderSide.BUY and quote.last >= order.stop_price:
+            if order.side == OrderSide.BUY and quote.last > 0 and quote.last >= order.stop_price:
                 fill_price = (
                     min(quote.last, order.price)
                     if order.price
                     else quote.last * (1.0 + slippage_factor)
                 )
-            elif order.side == OrderSide.SELL and quote.last <= order.stop_price:
+            elif order.side == OrderSide.SELL and quote.last > 0 and quote.last <= order.stop_price:
                 fill_price = (
                     max(quote.last, order.price)
                     if order.price

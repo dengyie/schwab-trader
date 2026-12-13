@@ -330,7 +330,10 @@ class AiAuditStore:
             row = self._conn.execute(
                 """
                 SELECT COUNT(*) AS cnt FROM ai_audit_events
-                WHERE ai_key_id = ? AND outcome IN ('allowed', 'queued_hitl') AND created_at >= ?
+                WHERE ai_key_id = ?
+                  AND outcome IN ('allowed', 'queued_hitl')
+                  AND action IN ('order.submit', 'order.propose', 'trigger.create', 'trigger.propose')
+                  AND created_at >= ?
                 """,
                 (ai_key_id, since_dt.isoformat()),
             ).fetchone()
@@ -341,7 +344,10 @@ class AiAuditStore:
             row = self._conn.execute(
                 """
                 SELECT created_at FROM ai_audit_events
-                WHERE ai_key_id = ? AND UPPER(symbol) = UPPER(?) AND outcome IN ('allowed', 'queued_hitl')
+                WHERE ai_key_id = ?
+                  AND UPPER(symbol) = UPPER(?)
+                  AND outcome IN ('allowed', 'queued_hitl')
+                  AND action IN ('order.submit', 'order.propose', 'trigger.create', 'trigger.propose')
                 ORDER BY created_at DESC LIMIT 1
                 """,
                 (ai_key_id, symbol),
@@ -625,6 +631,24 @@ class AiAuditStore:
         with self._lock:
             rows = self._conn.execute("SELECT * FROM ai_order_attributions").fetchall()
         return {str(r["order_id"]): dict(r) for r in rows}
+
+    def get_order_attributions_for(self, order_ids: List[str]) -> Dict[str, Dict[str, Any]]:
+        """Batch-fetch attribution rows for a bounded set of order IDs."""
+        ids = [oid for oid in dict.fromkeys(order_ids) if oid]
+        if not ids:
+            return {}
+        out: Dict[str, Dict[str, Any]] = {}
+        with self._lock:
+            for start in range(0, len(ids), 400):
+                chunk = ids[start : start + 400]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = self._conn.execute(
+                    f"SELECT * FROM ai_order_attributions WHERE order_id IN ({placeholders})",
+                    tuple(chunk),
+                ).fetchall()
+                for r in rows:
+                    out[str(r["order_id"])] = dict(r)
+        return out
 
     def add_realized_pnl_usd(self, order_id: str, realized_delta_usd: float) -> None:
         if not realized_delta_usd:

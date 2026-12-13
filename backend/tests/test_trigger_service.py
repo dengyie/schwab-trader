@@ -153,3 +153,155 @@ def test_trigger_rest_endpoints_crud_and_auth():
     deleted = client.delete("/api/triggers/ui-trg-1", headers=AUTH)
     assert deleted.status_code == 200
     assert client.get("/api/triggers", headers=AUTH).json() == []
+
+
+def test_percent_buy_trigger_respects_allow_margin_false(monkeypatch):
+    from app.models.trading import Portfolio
+
+    monkeypatch.setattr("app.engine.trigger_service.is_market_open", lambda _m: True)
+
+    class _MarginBroker:
+        def __init__(self):
+            self.submitted = []
+
+        def get_portfolio(self):
+            return Portfolio(cash=10_000.0, buying_power=40_000.0, total_equity=10_000.0, fx_rates={"USD": 1.0})
+
+        def get_position(self, sym):
+            return None
+
+        def submit_order(self, **kwargs):
+            from app.models.trading import Order
+
+            self.submitted.append(kwargs)
+            return Order(
+                order_id="ord_pct_1",
+                symbol=kwargs["symbol"],
+                side=kwargs["side"],
+                order_type=kwargs["order_type"],
+                quantity=kwargs["quantity"],
+                status=OrderStatus.FILLED,
+            )
+
+    broker = _MarginBroker()
+    feed = _StubFeed({"SPY": Quote(symbol="SPY", bid=98.0, ask=99.5, last=99.0, market="US", currency="USD")})
+    svc = TriggerService(broker=broker, feed=feed)
+    svc.create_trigger(
+        trigger_id="trg_no_margin",
+        symbol="SPY",
+        operator="gte",
+        threshold=100.0,
+        side=OrderSide.BUY,
+        order_type=OrderType.LIMIT,
+        limit_price=100.0,
+        quantity_mode="percent",
+        quantity_value=50.0,
+        source="ai",
+        allow_margin=False,
+    )
+    fired = svc.on_quote(Quote(symbol="SPY", bid=101.0, ask=102.0, last=101.0, market="US", currency="USD"))
+    assert len(fired) == 1 and fired[0].status == "completed"
+    # 50% of $10,000 cash = $5,000 -> 50 shares at $100 (NOT 200 shares from $40,000 buying_power)
+    assert broker.submitted[0]["quantity"] == pytest.approx(50.0)
+
+
+def test_trigger_rejected_order_marks_failed_and_preserves_oco_sibling(monkeypatch):
+    from app.models.trading import Order
+
+    monkeypatch.setattr("app.engine.trigger_service.is_market_open", lambda _m: True)
+
+    class _RejectingBroker:
+        def get_portfolio(self):
+            from app.models.trading import Portfolio
+
+            return Portfolio(cash=100.0, buying_power=100.0, total_equity=100.0, fx_rates={"USD": 1.0})
+
+        def get_position(self, sym):
+            return None
+
+        def submit_order(self, **kwargs):
+            return Order(
+                order_id="ord_rej_1",
+                symbol=kwargs["symbol"],
+                side=kwargs["side"],
+                order_type=kwargs["order_type"],
+                quantity=kwargs["quantity"],
+                status=OrderStatus.REJECTED,
+                reject_reason="Insufficient buying power",
+            )
+
+    feed = _StubFeed({"SPY": Quote(symbol="SPY", bid=100.0, ask=100.0, last=100.0)})
+    svc = TriggerService(broker=_RejectingBroker(), feed=feed)
+    listener_calls = []
+    svc.register_fire_listener(lambda trg, ord_obj: listener_calls.append((trg.status, ord_obj)))
+
+    svc.create_trigger(
+        trigger_id="trg_primary",
+        symbol="SPY",
+        operator="gte",
+        threshold=105.0,
+        side=OrderSide.BUY,
+        order_type=OrderType.MARKET,
+        quantity_mode="fixed",
+        quantity_value=10.0,
+        linked_trigger_id="trg_sibling",
+    )
+    svc.create_trigger(
+        trigger_id="trg_sibling",
+        symbol="SPY",
+        operator="lte",
+        threshold=90.0,
+        side=OrderSide.SELL,
+        order_type=OrderType.MARKET,
+        quantity_mode="fixed",
+        quantity_value=10.0,
+        linked_trigger_id="trg_primary",
+    )
+    fired = svc.on_quote(Quote(symbol="SPY", bid=106.0, ask=106.0, last=106.0))
+    assert len(fired) == 1
+    assert fired[0].status == "failed"
+    assert "Insufficient buying power" in (fired[0].status_reason or "")
+    assert svc.get_trigger("trg_sibling").status == "armed"
+    assert listener_calls == [("failed", None)]
+
+
+def test_trigger_create_request_rejects_invalid_enum_strings():
+    ledger = PortfolioLedger(initial_capital=100000.0)
+    broker = VirtualMatchingEngine(ledger)
+    feed = _StubFeed()
+    svc = TriggerService(broker=broker, feed=feed)
+    app2 = FastAPI()
+    app2.include_router(create_api_router(broker, feed, trigger_service=svc))
+    client = TestClient(app2)
+
+    for bad_field, bad_val in (("operator", "approx"), ("price_source", "vwap"), ("quantity_mode", "lots")):
+        payload = {
+            "symbol": "SPY",
+            "operator": "gte",
+            "threshold": 500.0,
+            "side": "BUY",
+            "order_type": "MARKET",
+            "quantity_mode": "fixed",
+            "quantity_value": 1,
+        }
+        payload[bad_field] = bad_val
+        assert client.post("/api/triggers", json=payload, headers=AUTH).status_code == 422
+
+    # Mixed-case valid strings still normalize and succeed
+    ok = client.post(
+        "/api/triggers",
+        json={
+            "symbol": "SPY",
+            "operator": "GTE",
+            "price_source": "MID",
+            "threshold": 500.0,
+            "side": "buy",
+            "order_type": "MARKET",
+            "quantity_mode": "FIXED",
+            "quantity_value": 1,
+        },
+        headers=AUTH,
+    )
+    assert ok.status_code == 200
+    assert ok.json()["operator"] == "gte"
+    assert ok.json()["price_source"] == "mid"

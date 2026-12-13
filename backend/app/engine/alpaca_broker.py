@@ -14,6 +14,7 @@ from app.models.trading import (
 from app.adapters.alpaca_adapter import AlpacaDataAdapter
 from app.engine.base_broker import BaseBroker
 from app.core.config import settings
+from app.core.markets import market_of, tick_decimals, tick_size_for
 
 
 # A venue returns at most 500 orders per poll; keep the same window locally so
@@ -140,10 +141,11 @@ class AlpacaPaperBroker(BaseBroker):
         now = time.time()
         with self._state_lock:
             if not force_refresh and self.cached_portfolio and (now - self._portfolio_cached_at < self._portfolio_ttl):
-                # Update position mark-to-market prices from latest streaming quotes
+                # Update position mark-to-market prices from latest positive streaming quotes
                 for sym, pos in self.cached_portfolio.positions.items():
-                    if sym in self.latest_quotes:
-                        pos.current_price = self.latest_quotes[sym].last
+                    q = self.latest_quotes.get(sym)
+                    if q and q.last and q.last > 0:
+                        pos.current_price = q.last
                 return self.cached_portfolio.model_copy(deep=True)
 
         try:
@@ -157,11 +159,12 @@ class AlpacaPaperBroker(BaseBroker):
 
             portfolio = AlpacaDataAdapter.parse_account_to_portfolio(account_data, positions_data)
 
-            # Apply latest quotes if available for real-time unrealized PnL
+            # Apply latest positive quotes if available for real-time unrealized PnL
             with self._state_lock:
                 for sym, pos in portfolio.positions.items():
-                    if sym in self.latest_quotes:
-                        pos.current_price = self.latest_quotes[sym].last
+                    q = self.latest_quotes.get(sym)
+                    if q and q.last and q.last > 0:
+                        pos.current_price = q.last
 
                 self.cached_portfolio = portfolio
                 self._portfolio_cached_at = now
@@ -296,21 +299,25 @@ class AlpacaPaperBroker(BaseBroker):
             # review P1). Anything else keeps the historical day default.
             "time_in_force": tif_wire,
         }
+        mkt = market_of(symbol)
         if order_type == OrderType.LIMIT:
             if price is None:
                 raise ValueError("Limit order requires price")
-            payload["limit_price"] = str(round(price, 2))
+            px_dec = max(2, tick_decimals(tick_size_for(mkt, float(price))))
+            payload["limit_price"] = str(round(price, px_dec))
         elif order_type == OrderType.STOP:
             if stop_price is None:
                 raise ValueError("Stop order requires stop_price")
-            payload["stop_price"] = str(round(stop_price, 2))
+            spx_dec = max(2, tick_decimals(tick_size_for(mkt, float(stop_price))))
+            payload["stop_price"] = str(round(stop_price, spx_dec))
             if price is not None:
                 # A STOP carrying a limit price is the venue's native
                 # stop-limit: trigger at stop_price, protect at limit_price.
                 # The generic enum collapses stop_limit into STOP, so the
                 # price field is what distinguishes the two here.
                 payload["type"] = "stop_limit"
-                payload["limit_price"] = str(round(price, 2))
+                lpx_dec = max(2, tick_decimals(tick_size_for(mkt, float(price))))
+                payload["limit_price"] = str(round(price, lpx_dec))
         elif order_type == OrderType.TRAILING_STOP:
             payload["type"] = "trailing_stop"
             if trail_value is None or trail_value <= 0:
@@ -379,7 +386,12 @@ class AlpacaPaperBroker(BaseBroker):
         sym = quote.symbol.upper()
         with self._state_lock:
             self.latest_quotes[sym] = quote
-            if self.cached_portfolio and sym in self.cached_portfolio.positions:
+            if (
+                quote.last is not None
+                and quote.last > 0
+                and self.cached_portfolio
+                and sym in self.cached_portfolio.positions
+            ):
                 self.cached_portfolio.positions[sym].current_price = quote.last
         return []
 
@@ -394,8 +406,12 @@ class AlpacaPaperBroker(BaseBroker):
         """
         import logging as _logging
         try:
-            self.client.delete(f"{self.base_url}/orders")
-            self.client.delete(f"{self.base_url}/positions")
+            ord_resp = self.client.delete(f"{self.base_url}/orders")
+            if ord_resp.status_code >= 400:
+                ord_resp.raise_for_status()
+            pos_resp = self.client.delete(f"{self.base_url}/positions")
+            if pos_resp.status_code >= 400:
+                pos_resp.raise_for_status()
         except Exception as exc:
             _logging.getLogger(__name__).error(
                 "Alpaca reset could not wipe venue orders/positions: %s — "
@@ -411,24 +427,28 @@ class AlpacaPaperBroker(BaseBroker):
     def get_market_clock(self, market: Optional[str] = None) -> Optional[dict]:
         """Alpaca trading clock: tells the UI 'market closed' vs 'feed degraded'."""
         now = time.time()
-        if self._clock_cached is not None and now - self._clock_cached_at < self._clock_ttl:
-            return dict(self._clock_cached)
+        with self._state_lock:
+            if self._clock_cached is not None and now - self._clock_cached_at < self._clock_ttl:
+                return dict(self._clock_cached)
+            fallback_clock = dict(self._clock_cached) if self._clock_cached else None
         try:
             resp = self.client.get(f"{self.base_url}/clock")
             if resp.status_code != 200:
-                return None
+                return fallback_clock
             data = resp.json()
             clock = {
                 "is_open": bool(data.get("is_open")),
                 "next_open": data.get("next_open"),
                 "next_close": data.get("next_close"),
             }
-            self._clock_cached = clock
-            self._clock_cached_at = now
+            with self._state_lock:
+                self._clock_cached = clock
+                self._clock_cached_at = now
             return dict(clock)
         except Exception:
             # A broker hiccup must not erase the last known session state.
-            return dict(self._clock_cached) if self._clock_cached else None
+            with self._state_lock:
+                return dict(self._clock_cached) if self._clock_cached else None
 
     # Equity history is only written once per session close, so every open
     # terminal can share one upstream answer for minutes at a time. An empty
@@ -458,12 +478,14 @@ class AlpacaPaperBroker(BaseBroker):
         midnight ET rather than the creation instant itself.
         """
         now = time.time()
-        if self._account_created_at_cache_ts and now - self._account_created_at_cache_ts < 3600:
-            return self._account_created_cache
+        with self._state_lock:
+            if self._account_created_at_cache_ts and now - self._account_created_at_cache_ts < 3600:
+                return self._account_created_cache
+            fallback_created = self._account_created_cache
         try:
             resp = self.client.get(f"{self.base_url}/account")
             if resp.status_code != 200:
-                return self._account_created_cache
+                return fallback_created
             raw = resp.json().get("created_at")
             created = datetime.fromisoformat(raw.replace("Z", "+00:00")) if raw else None
             if created is not None:
@@ -476,9 +498,10 @@ class AlpacaPaperBroker(BaseBroker):
             else:
                 boundary = None
         except Exception:
-            return self._account_created_cache
-        self._account_created_cache = boundary
-        self._account_created_at_cache_ts = now
+            return fallback_created
+        with self._state_lock:
+            self._account_created_cache = boundary
+            self._account_created_at_cache_ts = now
         return boundary
 
     def get_equity_history(self, period: str = "1M", timeframe: str = "1D") -> Optional[dict]:
@@ -495,7 +518,8 @@ class AlpacaPaperBroker(BaseBroker):
         timeframe = self.EQUITY_HISTORY_TIMEFRAMES.get(timeframe.upper(), "1D")
         now = time.time()
         cache_key = f"{period}:{timeframe}"
-        cached = self._equity_history_cache.get(cache_key)
+        with self._state_lock:
+            cached = self._equity_history_cache.get(cache_key)
         if cached is not None:
             ttl = self.EQUITY_HISTORY_TTL if cached[0] is not None else self.EQUITY_HISTORY_EMPTY_TTL
             if now - cached[1] < ttl:
@@ -526,14 +550,16 @@ class AlpacaPaperBroker(BaseBroker):
                 result = None
                 if len(points) >= 2:
                     result = {"points": points, "base_value": data.get("base_value")}
-            self._equity_history_cache[cache_key] = (result, now)
+            with self._state_lock:
+                self._equity_history_cache[cache_key] = (result, now)
             if result is None:
                 return None
             return {**result, "points": [dict(p) for p in result["points"]]}
         except Exception:
             # Serve the last good curve rather than blanking the chart on a
             # transient broker hiccup; None only when nothing was ever fetched.
-            stale = self._equity_history_cache.get(cache_key)
+            with self._state_lock:
+                stale = self._equity_history_cache.get(cache_key)
             if stale is None or stale[0] is None:
                 return None
             return {**stale[0], "points": [dict(p) for p in stale[0]["points"]]}

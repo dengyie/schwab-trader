@@ -127,6 +127,12 @@ export function AgentKeysManager() {
         .map((s) => s.trim().toUpperCase())
         .filter(Boolean);
 
+    const posPctVal = parseNum(maxPositionPct, 0.2);
+    if (!(posPctVal > 0 && posPctVal <= 1)) {
+      setFormError('Max position ratio must be > 0 and <= 1 (e.g. 0.20 = 20%)');
+      return;
+    }
+
     const policyPayload = {
       execution_mode: executionMode,
       allowed_markets: allowedMarkets,
@@ -135,7 +141,7 @@ export function AgentKeysManager() {
       max_order_usd: parseNum(maxOrderUsd, 1000),
       hitl_threshold_usd: parseNum(hitlThresholdUsd, 500),
       max_daily_volume_usd: parseNum(maxDailyVolumeUsd, 5000),
-      max_position_pct: parseNum(maxPositionPct, 0.2),
+      max_position_pct: posPctVal,
       max_open_triggers: Math.max(0, Math.round(parseNum(maxOpenTriggers, 10))),
       max_orders_per_hour: Math.max(0, Math.round(parseNum(maxOrdersPerHour, 20))),
       cooldown_seconds: Math.max(0, Math.round(parseNum(cooldownSeconds, 5))),

@@ -8,12 +8,13 @@ Every market-data and order endpoint accepts symbols from any supported market
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import inspect
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
@@ -33,6 +34,7 @@ from app.models.trading import (
     OrderSide, OrderStatus, OrderType, Order, Position, Portfolio, Quote, Bar
 )
 from app.engine.base_broker import BaseBroker
+from app.engine.matching_engine import order_attribution_context
 from app.engine.market_indices import get_crypto_leaders, get_global_indices
 from app.adapters.model_exporter import ModelFeatureExporter
 from app.adapters.yahoo_adapter import YahooFinanceAdapter
@@ -176,18 +178,23 @@ class TriggerCreateRequest(BaseModel):
     symbol: str
     market: Optional[str] = None
     trigger_type: str = "conditional"
-    price_source: str = "last"
-    operator: str
+    price_source: Literal["last", "bid", "ask", "mid"] = "last"
+    operator: Literal["gte", "lte"]
     threshold: float
     side: OrderSide
     order_type: OrderType = OrderType.MARKET
     limit_price: Optional[float] = None
-    quantity_mode: str = "fixed"
+    quantity_mode: Literal["fixed", "percent"] = "fixed"
     quantity_value: float
     time_in_force: Optional[str] = "GTC"
     linked_trigger_id: Optional[str] = None
     ai_reason: Optional[str] = None
     confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+
+    @field_validator("price_source", "operator", "quantity_mode", mode="before")
+    @classmethod
+    def normalize_trigger_enums(cls, v):
+        return v.strip().lower() if isinstance(v, str) else v
 
     @field_validator("side", mode="before")
     @classmethod
@@ -365,32 +372,32 @@ def create_api_router(
     # with the same key must not both reach the venue — the second waits for
     # the first and replays its answer (2026-11-20 review P2).
     _client_orders: Dict[str, Dict[str, Any]] = {}
-    _in_flight: Dict[str, threading.Lock] = {}
+    _in_flight: Dict[str, tuple[threading.Lock, list[int]]] = {}
     _client_order_lock = threading.Lock()
     _CLIENT_ORDER_MAP_MAX = 1000
 
     def _acquire_in_flight(client_id: str) -> tuple[threading.Lock, bool]:
-        """Grab the per-key submission lock. Returns (lock, is_leader)."""
+        """Grab the per-key submission lock with waiter refcounting."""
         with _client_order_lock:
-            lock = _in_flight.get(client_id)
-            if lock is None:
+            entry = _in_flight.get(client_id)
+            if entry is None:
                 lock = threading.Lock()
-                _in_flight[client_id] = lock
+                _in_flight[client_id] = (lock, [1])
                 lock.acquire()  # leader takes it immediately
                 return lock, True
-        # Follower: block until the leader finishes, then release what is now
-        # ours (the leader only ever releases its own reference).
+            lock, refs = entry
+            refs[0] += 1
         lock.acquire()
         return lock, False
 
     def _release_in_flight(client_id: str, lock: threading.Lock) -> None:
         lock.release()
-        # Drop the table entry only if this exact lock is still registered —
-        # the next submission replaces the map slot with a fresh lock, so a
-        # stale entry must never block a later retry.
         with _client_order_lock:
-            if _in_flight.get(client_id) is lock:
-                _in_flight.pop(client_id, None)
+            entry = _in_flight.get(client_id)
+            if entry is not None and entry[0] is lock:
+                entry[1][0] -= 1
+                if entry[1][0] <= 0:
+                    _in_flight.pop(client_id, None)
 
     def _fx_rates() -> Dict[str, float]:
         getter = getattr(broker, "get_fx_rates", None)
@@ -1007,12 +1014,16 @@ def create_api_router(
         return clock
 
     @router.get("/market/model-context", dependencies=[Depends(require_scope("market:read"))])
-    def get_model_context(symbol: str = "SPY", market: Optional[str] = None) -> Dict[str, Any]:
+    def get_model_context(
+        symbol: str = "SPY",
+        market: Optional[str] = None,
+        principal: AuthPrincipal = Depends(require_scope("market:read")),
+    ) -> Dict[str, Any]:
         """Provides AI/Quant model ready market summary and technical indicators."""
         sym = _normalize_symbol(symbol, market)
         quote = actual_feed.get_latest_quote(sym)
         bars = actual_feed.get_historical_bars(sym)
-        position = broker.get_position(sym)
+        position = broker.get_position(sym) if principal.has_scope("portfolio:read") else None
         return ModelFeatureExporter.format_agent_market_context(sym, quote, bars, position)
 
     # Portfolio & Orders Endpoints ---------------------------------------
@@ -1096,7 +1107,13 @@ def create_api_router(
                 entry.get("order_id"): (entry.get("_raw_client_order_id") or client_id)
                 for client_id, entry in _client_orders.items()
             }
-        attrs = ai_audit.all_order_attributions() if ai_audit is not None else {}
+        order_ids = [o.order_id for o in orders if o.order_id]
+        if ai_audit is not None and hasattr(ai_audit, "get_order_attributions_for"):
+            attrs = ai_audit.get_order_attributions_for(order_ids)
+        elif ai_audit is not None:
+            attrs = ai_audit.all_order_attributions()
+        else:
+            attrs = {}
         rows: List[Dict[str, Any]] = []
         for ord in orders:
             row = ord.model_dump(mode="json")
@@ -1131,141 +1148,154 @@ def create_api_router(
         if scoped_cid:
             flight_lock, is_leader = _acquire_in_flight(scoped_cid)
         try:
-            if scoped_cid and req.client_order_id:
-                replayed = _replay_client_order(scoped_cid, req.client_order_id, principal)
-                if replayed is not None:
-                    return replayed
+            key_guard_lock = (
+                ai_guard.key_lock(principal.key_id)
+                if (principal.role == "agent" and ai_guard is not None and not dry_run)
+                else contextlib.nullcontext()
+            )
+            with key_guard_lock:
+                if scoped_cid and req.client_order_id:
+                    replayed = _replay_client_order(scoped_cid, req.client_order_id, principal)
+                    if replayed is not None:
+                        return replayed
 
-            quote = actual_feed.get_latest_quote(sym)
-            if quote:
-                broker.on_quote(quote)
+                quote = actual_feed.get_latest_quote(sym)
+                if quote:
+                    broker.on_quote(quote)
 
-            eval_res = None
-            if principal.role == "agent":
-                if ai_guard is None:
-                    raise HTTPException(status_code=503, detail="AI Control Plane unavailable")
-                try:
-                    portfolio_snap = broker.get_portfolio()
-                    open_orders_snap = [
-                        o for o in broker.get_orders()
-                        if o.status in (OrderStatus.PENDING, OrderStatus.PARTIALLY_FILLED)
-                    ]
-                except Exception as exc:
-                    raise HTTPException(status_code=503, detail=f"Broker portfolio unavailable: {exc}")
-                eval_res = ai_guard.evaluate_order(
-                    principal=principal,
-                    raw_payload=req.model_dump(mode="json"),
-                    symbol=sym,
-                    market_opt=req.market,
-                    side=req.side,
-                    order_type=req.order_type,
-                    quantity=req.quantity,
-                    price=req.price,
-                    stop_price=req.stop_price,
-                    ai_reason=req.ai_reason,
-                    confidence=req.confidence,
-                    quote=quote,
-                    portfolio=portfolio_snap,
-                    fx_fn=_ai_fx_usd_per_unit,
-                    open_orders=open_orders_snap,
-                    client_ip=_client_ip(request),
-                    dry_run_requested=dry_run,
-                    client_order_id=req.client_order_id,
-                )
-                if eval_res.outcome == "block":
-                    raise HTTPException(
-                        status_code=eval_res.status_code,
-                        detail=f"{eval_res.block_code}: {eval_res.detail}",
+                eval_res = None
+                if principal.role == "agent":
+                    if ai_guard is None:
+                        raise HTTPException(status_code=503, detail="AI Control Plane unavailable")
+                    try:
+                        portfolio_snap = broker.get_portfolio()
+                        open_orders_snap = [
+                            o for o in broker.get_orders()
+                            if o.status in (OrderStatus.PENDING, OrderStatus.PARTIALLY_FILLED)
+                        ]
+                    except Exception as exc:
+                        raise HTTPException(status_code=503, detail=f"Broker portfolio unavailable: {exc}")
+                    eval_res = ai_guard.evaluate_order(
+                        principal=principal,
+                        raw_payload=req.model_dump(mode="json"),
+                        symbol=sym,
+                        market_opt=req.market,
+                        side=req.side,
+                        order_type=req.order_type,
+                        quantity=req.quantity,
+                        price=req.price,
+                        stop_price=req.stop_price,
+                        ai_reason=req.ai_reason,
+                        confidence=req.confidence,
+                        quote=quote,
+                        portfolio=portfolio_snap,
+                        fx_fn=_ai_fx_usd_per_unit,
+                        open_orders=open_orders_snap,
+                        quote_fn=actual_feed.get_latest_quote,
+                        client_ip=_client_ip(request),
+                        dry_run_requested=dry_run,
+                        client_order_id=req.client_order_id,
                     )
-                if eval_res.outcome == "dry_run":
+                    if eval_res.outcome == "block":
+                        raise HTTPException(
+                            status_code=eval_res.status_code,
+                            detail=f"{eval_res.block_code}: {eval_res.detail}",
+                        )
+                    if eval_res.outcome == "dry_run":
+                        return {
+                            "dry_run": True,
+                            "would_execute": True,
+                            "symbol": eval_res.symbol,
+                            "market": eval_res.market,
+                            "currency": eval_res.currency,
+                            "ref_price": eval_res.ref_price,
+                            "estimated_usd": eval_res.estimated_usd,
+                            "checks": eval_res.checks,
+                        }
+                    if eval_res.outcome == "hitl" and eval_res.proposal is not None:
+                        return JSONResponse(
+                            status_code=202,
+                            content={
+                                "status": "pending_approval",
+                                "proposal": eval_res.proposal.model_dump(mode="json"),
+                            },
+                        )
+                elif dry_run:
+                    ref_px = float(req.price or req.stop_price or (quote.last if quote else 0.0) or 0.0)
+                    cur = market_of(sym).currency
+                    est = round(req.quantity * ref_px * _usd_per_unit(cur), 2)
                     return {
                         "dry_run": True,
                         "would_execute": True,
-                        "symbol": eval_res.symbol,
-                        "market": eval_res.market,
-                        "currency": eval_res.currency,
-                        "ref_price": eval_res.ref_price,
-                        "estimated_usd": eval_res.estimated_usd,
-                        "checks": eval_res.checks,
+                        "symbol": sym,
+                        "market": market_of(sym).code,
+                        "currency": cur,
+                        "ref_price": ref_px,
+                        "estimated_usd": est,
+                        "checks": ["owner_dry_run:ok"],
                     }
-                if eval_res.outcome == "hitl" and eval_res.proposal is not None:
-                    return JSONResponse(
-                        status_code=202,
-                        content={
-                            "status": "pending_approval",
-                            "proposal": eval_res.proposal.model_dump(mode="json"),
-                        },
-                    )
-            elif dry_run:
-                ref_px = float(req.price or req.stop_price or (quote.last if quote else 0.0) or 0.0)
-                cur = market_of(sym).currency
-                est = round(req.quantity * ref_px * _usd_per_unit(cur), 2)
-                return {
-                    "dry_run": True,
-                    "would_execute": True,
-                    "symbol": sym,
-                    "market": market_of(sym).code,
-                    "currency": cur,
-                    "ref_price": ref_px,
-                    "estimated_usd": est,
-                    "checks": ["owner_dry_run:ok"],
-                }
 
-            order = broker.submit_order(
-                symbol=sym,
-                side=req.side,
-                order_type=req.order_type,
-                quantity=req.quantity,
-                price=req.price,
-                stop_price=req.stop_price,
-                trail_value=req.trail_value,
-                trail_type=req.trail_type,
-                time_in_force=req.time_in_force,
-            )
-            if principal.role == "agent" and order.status == OrderStatus.REJECTED:
-                raise ValueError(order.reject_reason or "Order rejected by broker")
-            payload = order.model_dump(mode="json")
-            is_ai = principal.role == "agent" and eval_res is not None
-            est_usd = eval_res.estimated_usd if (is_ai and eval_res) else 0.0
-            if is_ai:
-                payload["source"] = "ai"
-                payload["ai_key_id"] = principal.key_id
-                payload["ai_reason"] = req.ai_reason
-            _record_order_attr(
-                order=order,
-                client_order_id=req.client_order_id,
-                source="ai" if is_ai else "human",
-                ai_key_id=principal.key_id if is_ai else None,
-                ai_key_name=principal.key_name if is_ai else None,
-                proposal_id=None,
-                ai_reason=req.ai_reason if is_ai else None,
-                estimated_usd=est_usd,
-            )
-            if is_ai and ai_audit is not None and ai_guard is not None:
-                key_rec = eval_res.key_record if eval_res else None
-                ai_audit.increment_daily_usage(
-                    principal.key_id or "",
-                    orders_delta=1,
-                    volume_usd_delta=est_usd,
+                is_agent = principal.role == "agent"
+                with order_attribution_context(
+                    source="ai" if is_agent else "human",
+                    ai_key_id=principal.key_id if is_agent else None,
+                    ai_reason=req.ai_reason if is_agent else None,
+                ):
+                    order = broker.submit_order(
+                        symbol=sym,
+                        side=req.side,
+                        order_type=req.order_type,
+                        quantity=req.quantity,
+                        price=req.price,
+                        stop_price=req.stop_price,
+                        trail_value=req.trail_value,
+                        trail_type=req.trail_type,
+                        time_in_force=req.time_in_force,
+                    )
+                if is_agent and order.status == OrderStatus.REJECTED:
+                    raise ValueError(order.reject_reason or "Order rejected by broker")
+                payload = order.model_dump(mode="json")
+                is_ai = is_agent and eval_res is not None
+                est_usd = eval_res.estimated_usd if (is_ai and eval_res) else 0.0
+                if is_ai:
+                    payload["source"] = "ai"
+                    payload["ai_key_id"] = principal.key_id
+                    payload["ai_reason"] = req.ai_reason
+                _record_order_attr(
+                    order=order,
+                    client_order_id=req.client_order_id,
+                    source="ai" if is_ai else "human",
+                    ai_key_id=principal.key_id if is_ai else None,
+                    ai_key_name=principal.key_name if is_ai else None,
+                    proposal_id=None,
+                    ai_reason=req.ai_reason if is_ai else None,
+                    estimated_usd=est_usd,
                 )
-                ai_audit.log_event(
-                    actor_role="agent",
-                    action="order.submit",
-                    outcome="allowed",
-                    ai_key_id=principal.key_id,
-                    key_prefix=key_rec.key_prefix if key_rec else None,
-                    symbol=sym,
-                    market=order.market,
-                    notional_usd=est_usd,
-                    reason_text=req.ai_reason,
-                    related_id=order.order_id,
-                    client_ip=_client_ip(request),
-                )
-                ai_guard.record_success_outcome()
-            if scoped_cid and req.client_order_id:
-                payload["client_order_id"] = req.client_order_id
-                _cache_client_order(scoped_cid, req.client_order_id, payload)
-            return payload
+                if is_ai and ai_audit is not None and ai_guard is not None:
+                    key_rec = eval_res.key_record if eval_res else None
+                    ai_audit.increment_daily_usage(
+                        principal.key_id or "",
+                        orders_delta=1,
+                        volume_usd_delta=est_usd,
+                    )
+                    ai_audit.log_event(
+                        actor_role="agent",
+                        action="order.submit",
+                        outcome="allowed",
+                        ai_key_id=principal.key_id,
+                        key_prefix=key_rec.key_prefix if key_rec else None,
+                        symbol=sym,
+                        market=order.market,
+                        notional_usd=est_usd,
+                        reason_text=req.ai_reason,
+                        related_id=order.order_id,
+                        client_ip=_client_ip(request),
+                    )
+                    ai_guard.record_success_outcome()
+                if scoped_cid and req.client_order_id:
+                    payload["client_order_id"] = req.client_order_id
+                    _cache_client_order(scoped_cid, req.client_order_id, payload)
+                return payload
         except ValueError as e:
             if principal.role == "agent" and ai_audit is not None and ai_guard is not None:
                 ai_audit.log_event(
@@ -1350,98 +1380,116 @@ def create_api_router(
         sym = _normalize_symbol(req.symbol, req.market)
         dry_run = (x_dry_run or "").strip().lower() in ("1", "true", "yes")
         eval_res = None
-        if principal.role == "agent":
-            if ai_guard is None:
-                raise HTTPException(status_code=503, detail="AI Control Plane unavailable")
-            try:
-                portfolio_snap = broker.get_portfolio()
-            except Exception as exc:
-                raise HTTPException(status_code=503, detail=f"Broker portfolio unavailable: {exc}")
-            quote = actual_feed.get_latest_quote(sym)
-            active_cnt = trigger_service.list_active_ai_triggers_count(principal.key_id or "")
-            eval_res = ai_guard.evaluate_trigger_create(
-                principal=principal,
-                raw_payload=req.model_dump(mode="json"),
-                symbol=sym,
-                market_opt=req.market,
-                side=req.side,
-                order_type=req.order_type,
-                threshold=req.threshold,
-                limit_price=req.limit_price,
-                quantity_mode=req.quantity_mode.lower(),
-                quantity_value=req.quantity_value,
-                ai_reason=req.ai_reason,
-                confidence=req.confidence,
-                quote=quote,
-                portfolio=portfolio_snap,
-                fx_fn=_ai_fx_usd_per_unit,
-                active_ai_triggers_count=active_cnt,
-                client_ip=_client_ip(request),
-                dry_run_requested=dry_run,
-            )
-            if eval_res.outcome == "block":
-                raise HTTPException(
-                    status_code=eval_res.status_code,
-                    detail=f"{eval_res.block_code}: {eval_res.detail}",
-                )
-            if eval_res.outcome == "dry_run":
-                return {
-                    "dry_run": True,
-                    "would_execute": True,
-                    "symbol": eval_res.symbol,
-                    "market": eval_res.market,
-                    "currency": eval_res.currency,
-                    "ref_price": eval_res.ref_price,
-                    "estimated_usd": eval_res.estimated_usd,
-                    "checks": eval_res.checks,
-                }
-            if eval_res.outcome == "hitl" and eval_res.proposal is not None:
-                return JSONResponse(
-                    status_code=202,
-                    content={
-                        "status": "pending_approval",
-                        "proposal": eval_res.proposal.model_dump(mode="json"),
-                    },
-                )
-        try:
-            is_ai = principal.role == "agent"
-            trg = trigger_service.create_trigger(
-                trigger_id=req.id,
-                symbol=sym,
-                trigger_type=req.trigger_type,
-                price_source=req.price_source.lower() if req.price_source else "last",
-                operator=req.operator.lower(),
-                threshold=req.threshold,
-                side=req.side,
-                order_type=req.order_type,
-                limit_price=req.limit_price,
-                quantity_mode=req.quantity_mode.lower(),
-                quantity_value=req.quantity_value,
-                time_in_force=req.time_in_force or "GTC",
-                linked_trigger_id=req.linked_trigger_id,
-                source="ai" if is_ai else "human",
-                ai_key_id=principal.key_id if is_ai else None,
-                ai_reason=req.ai_reason if is_ai else None,
-            )
-            if market_of(sym).code != "US" and hasattr(actual_feed, "activate"):
-                actual_feed.activate(sym)
-            if is_ai and ai_audit is not None:
-                ai_audit.log_event(
-                    actor_role="agent",
-                    action="trigger.create",
-                    outcome="allowed",
-                    ai_key_id=principal.key_id,
-                    key_prefix=eval_res.key_record.key_prefix if (eval_res and eval_res.key_record) else None,
+        key_guard_lock = (
+            ai_guard.key_lock(principal.key_id)
+            if (principal.role == "agent" and ai_guard is not None and not dry_run)
+            else contextlib.nullcontext()
+        )
+        with key_guard_lock:
+            if principal.role == "agent":
+                if ai_guard is None:
+                    raise HTTPException(status_code=503, detail="AI Control Plane unavailable")
+                try:
+                    portfolio_snap = broker.get_portfolio()
+                    open_orders_snap = [
+                        o for o in broker.get_orders()
+                        if o.status in (OrderStatus.PENDING, OrderStatus.PARTIALLY_FILLED)
+                    ]
+                except Exception as exc:
+                    raise HTTPException(status_code=503, detail=f"Broker portfolio unavailable: {exc}")
+                quote = actual_feed.get_latest_quote(sym)
+                active_cnt = trigger_service.list_active_ai_triggers_count(principal.key_id or "")
+                eval_res = ai_guard.evaluate_trigger_create(
+                    principal=principal,
+                    raw_payload=req.model_dump(mode="json"),
                     symbol=sym,
-                    market=trg.market,
-                    notional_usd=eval_res.estimated_usd if eval_res else None,
-                    reason_text=req.ai_reason,
-                    related_id=trg.id,
+                    market_opt=req.market,
+                    side=req.side,
+                    order_type=req.order_type,
+                    threshold=req.threshold,
+                    limit_price=req.limit_price,
+                    quantity_mode=req.quantity_mode.lower(),
+                    quantity_value=req.quantity_value,
+                    ai_reason=req.ai_reason,
+                    confidence=req.confidence,
+                    quote=quote,
+                    portfolio=portfolio_snap,
+                    fx_fn=_ai_fx_usd_per_unit,
+                    active_ai_triggers_count=active_cnt,
+                    open_orders=open_orders_snap,
+                    quote_fn=actual_feed.get_latest_quote,
                     client_ip=_client_ip(request),
+                    dry_run_requested=dry_run,
                 )
-            return trg.model_dump(mode="json")
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+                if eval_res.outcome == "block":
+                    raise HTTPException(
+                        status_code=eval_res.status_code,
+                        detail=f"{eval_res.block_code}: {eval_res.detail}",
+                    )
+                if eval_res.outcome == "dry_run":
+                    return {
+                        "dry_run": True,
+                        "would_execute": True,
+                        "symbol": eval_res.symbol,
+                        "market": eval_res.market,
+                        "currency": eval_res.currency,
+                        "ref_price": eval_res.ref_price,
+                        "estimated_usd": eval_res.estimated_usd,
+                        "checks": eval_res.checks,
+                    }
+                if eval_res.outcome == "hitl" and eval_res.proposal is not None:
+                    return JSONResponse(
+                        status_code=202,
+                        content={
+                            "status": "pending_approval",
+                            "proposal": eval_res.proposal.model_dump(mode="json"),
+                        },
+                    )
+            try:
+                is_ai = principal.role == "agent"
+                allow_margin = (
+                    eval_res.key_record.policy.allow_margin
+                    if (is_ai and eval_res is not None and eval_res.key_record is not None)
+                    else None
+                )
+                trg = trigger_service.create_trigger(
+                    trigger_id=req.id,
+                    symbol=sym,
+                    trigger_type=req.trigger_type,
+                    price_source=req.price_source.lower() if req.price_source else "last",
+                    operator=req.operator.lower(),
+                    threshold=req.threshold,
+                    side=req.side,
+                    order_type=req.order_type,
+                    limit_price=req.limit_price,
+                    quantity_mode=req.quantity_mode.lower(),
+                    quantity_value=req.quantity_value,
+                    time_in_force=req.time_in_force or "GTC",
+                    linked_trigger_id=req.linked_trigger_id,
+                    source="ai" if is_ai else "human",
+                    ai_key_id=principal.key_id if is_ai else None,
+                    ai_reason=req.ai_reason if is_ai else None,
+                    allow_margin=allow_margin,
+                )
+                if hasattr(actual_feed, "activate"):
+                    actual_feed.activate(sym)
+                if is_ai and ai_audit is not None:
+                    ai_audit.log_event(
+                        actor_role="agent",
+                        action="trigger.create",
+                        outcome="allowed",
+                        ai_key_id=principal.key_id,
+                        key_prefix=eval_res.key_record.key_prefix if (eval_res and eval_res.key_record) else None,
+                        symbol=sym,
+                        market=trg.market,
+                        notional_usd=eval_res.estimated_usd if eval_res else None,
+                        reason_text=req.ai_reason,
+                        related_id=trg.id,
+                        client_ip=_client_ip(request),
+                    )
+                return trg.model_dump(mode="json")
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
 
     @router.patch("/triggers/{trigger_id}")
     def update_trigger_status(
@@ -1647,7 +1695,11 @@ def create_api_router(
     def reset_ai_circuit(req: CircuitResetRequest) -> Dict[str, Any]:
         _require_ai_plane()
         try:
-            return ai_guard.reset_circuit(req).model_dump(mode="json")
+            portfolio_snap = broker.get_portfolio()
+        except Exception:
+            portfolio_snap = None
+        try:
+            return ai_guard.reset_circuit(req, portfolio=portfolio_snap).model_dump(mode="json")
         except RuntimeError as exc:
             raise HTTPException(status_code=500, detail=str(exc))
 
@@ -1666,96 +1718,181 @@ def create_api_router(
         prop = ai_audit.get_proposal(proposal_id)
         if prop is None:
             raise HTTPException(status_code=404, detail="Proposal not found")
-        quote = actual_feed.get_latest_quote(prop.symbol)
-        active_cnt = (
-            trigger_service.list_active_ai_triggers_count(prop.ai_key_id)
-            if (prop.action_type == "trigger" and trigger_service is not None)
-            else None
-        )
-        ok, status_code, err_detail, drift_pct = ai_guard.validate_proposal_for_approval(
-            prop,
-            quote,
-            force_ignore_drift=req.force_ignore_drift,
-            active_ai_triggers_count=active_cnt,
-        )
-        if not ok:
-            raise HTTPException(status_code=status_code, detail=err_detail)
 
-        if not ai_audit.claim_proposal_for_execution(proposal_id):
-            raise HTTPException(
-                status_code=409,
-                detail="AI_PROPOSAL_CONFLICT: Proposal already claimed or resolved",
+        with ai_guard.key_lock(prop.ai_key_id):
+            prop = ai_audit.get_proposal(proposal_id)
+            if prop is None:
+                raise HTTPException(status_code=404, detail="Proposal not found")
+            quote = actual_feed.get_latest_quote(prop.symbol)
+            active_cnt = (
+                trigger_service.list_active_ai_triggers_count(prop.ai_key_id)
+                if (prop.action_type == "trigger" and trigger_service is not None)
+                else None
             )
+            ok, status_code, err_detail, drift_pct = ai_guard.validate_proposal_for_approval(
+                prop,
+                quote,
+                force_ignore_drift=req.force_ignore_drift,
+                active_ai_triggers_count=active_cnt,
+            )
+            if not ok:
+                raise HTTPException(status_code=status_code, detail=err_detail)
 
-        client_ip = _client_ip(request) if request is not None else None
-        try:
-            if prop.action_type == "order":
-                ord_req = OrderRequest(**prop.payload)
-                if quote:
-                    broker.on_quote(quote)
-                try:
-                    order = broker.submit_order(
+            if not ai_audit.claim_proposal_for_execution(proposal_id):
+                raise HTTPException(
+                    status_code=409,
+                    detail="AI_PROPOSAL_CONFLICT: Proposal already claimed or resolved",
+                )
+
+            client_ip = _client_ip(request) if request is not None else None
+            try:
+                if prop.action_type == "order":
+                    ord_req = OrderRequest(**prop.payload)
+                    if quote:
+                        broker.on_quote(quote)
+                    try:
+                        with order_attribution_context(
+                            source="ai",
+                            ai_key_id=prop.ai_key_id,
+                            ai_proposal_id=prop.proposal_id,
+                            ai_reason=prop.ai_reason,
+                        ):
+                            order = broker.submit_order(
+                                symbol=prop.symbol,
+                                side=ord_req.side,
+                                order_type=ord_req.order_type,
+                                quantity=ord_req.quantity,
+                                price=ord_req.price,
+                                stop_price=ord_req.stop_price,
+                                trail_value=ord_req.trail_value,
+                                trail_type=ord_req.trail_type,
+                                time_in_force=ord_req.time_in_force,
+                            )
+                    except ValueError as exc:
+                        ai_audit.release_proposal_claim(prop.proposal_id)
+                        ai_audit.log_event(
+                            actor_role="owner",
+                            action="proposal.approve",
+                            outcome="error",
+                            ai_key_id=prop.ai_key_id,
+                            symbol=prop.symbol,
+                            market=prop.market,
+                            reason_text=f"Approval execution failed: {exc}",
+                            related_id=prop.proposal_id,
+                            client_ip=client_ip,
+                        )
+                        raise HTTPException(status_code=400, detail=str(exc))
+
+                    if order.status == OrderStatus.REJECTED:
+                        reason = order.reject_reason or "Order rejected by broker"
+                        ai_audit.release_proposal_claim(prop.proposal_id)
+                        ai_audit.log_event(
+                            actor_role="owner",
+                            action="proposal.approve",
+                            outcome="error",
+                            ai_key_id=prop.ai_key_id,
+                            symbol=prop.symbol,
+                            market=prop.market,
+                            reason_text=f"Approval execution rejected by broker: {reason}",
+                            related_id=prop.proposal_id,
+                            client_ip=client_ip,
+                        )
+                        raise HTTPException(status_code=400, detail=reason)
+
+                    resolved = ai_audit.resolve_proposal(
+                        prop.proposal_id,
+                        status="EXECUTED",
+                        resolved_by="owner",
+                        resolution_note=req.note or (f"Approved (drift={drift_pct:.2f}%)" if drift_pct else "Approved"),
+                        result_order_id=order.order_id,
+                    )
+                    prop_cid = ord_req.client_order_id or f"ai-prop-{prop.proposal_id}"
+                    _record_order_attr(
+                        order=order,
+                        client_order_id=prop_cid,
+                        source="ai",
+                        ai_key_id=prop.ai_key_id,
+                        ai_key_name=prop.key_name,
+                        proposal_id=prop.proposal_id,
+                        ai_reason=prop.ai_reason,
+                        estimated_usd=prop.estimated_usd,
+                    )
+                    ai_audit.increment_daily_usage(
+                        prop.ai_key_id, orders_delta=1, volume_usd_delta=prop.estimated_usd
+                    )
+                    ai_audit.log_event(
+                        actor_role="owner",
+                        action="proposal.approve",
+                        outcome="allowed",
+                        ai_key_id=prop.ai_key_id,
                         symbol=prop.symbol,
-                        side=ord_req.side,
-                        order_type=ord_req.order_type,
-                        quantity=ord_req.quantity,
-                        price=ord_req.price,
-                        stop_price=ord_req.stop_price,
-                        trail_value=ord_req.trail_value,
-                        trail_type=ord_req.trail_type,
-                        time_in_force=ord_req.time_in_force,
+                        market=prop.market,
+                        notional_usd=prop.estimated_usd,
+                        reason_text=prop.ai_reason,
+                        related_id=order.order_id,
+                        client_ip=client_ip,
+                    )
+                    ai_guard.record_success_outcome()
+                    ai_guard._emit(
+                        "AI_PROPOSAL_RESOLVED",
+                        {
+                            "proposal_id": prop.proposal_id,
+                            "status": "EXECUTED",
+                            "resolved_by": "owner",
+                            "result_order_id": order.order_id,
+                        },
+                    )
+                    ord_payload = order.model_dump(mode="json")
+                    ord_payload["client_order_id"] = prop_cid
+                    ord_payload["source"] = "ai"
+                    ord_payload["ai_key_id"] = prop.ai_key_id
+                    ord_payload["ai_proposal_id"] = prop.proposal_id
+                    ord_payload["ai_reason"] = prop.ai_reason
+                    _cache_client_order(f"agent:{prop.ai_key_id}:{prop_cid}", prop_cid, ord_payload)
+                    return {
+                        "status": "EXECUTED",
+                        "proposal": resolved.model_dump(mode="json") if resolved else prop.model_dump(mode="json"),
+                        "order": ord_payload,
+                    }
+
+                # Trigger proposal
+                if trigger_service is None:
+                    ai_audit.release_proposal_claim(prop.proposal_id)
+                    raise HTTPException(status_code=503, detail="Trigger service unavailable")
+                trg_req = TriggerCreateRequest(**prop.payload)
+                key_rec = ai_key_store.get_key(prop.ai_key_id) if ai_key_store is not None else None
+                try:
+                    trg = trigger_service.create_trigger(
+                        trigger_id=prop.proposal_id,
+                        symbol=prop.symbol,
+                        trigger_type=trg_req.trigger_type,
+                        price_source=trg_req.price_source.lower() if trg_req.price_source else "last",
+                        operator=trg_req.operator.lower(),
+                        threshold=trg_req.threshold,
+                        side=trg_req.side,
+                        order_type=trg_req.order_type,
+                        limit_price=trg_req.limit_price,
+                        quantity_mode=trg_req.quantity_mode.lower(),
+                        quantity_value=trg_req.quantity_value,
+                        time_in_force=trg_req.time_in_force or "GTC",
+                        linked_trigger_id=trg_req.linked_trigger_id,
+                        source="ai",
+                        ai_key_id=prop.ai_key_id,
+                        ai_proposal_id=prop.proposal_id,
+                        ai_reason=prop.ai_reason,
+                        allow_margin=(key_rec.policy.allow_margin if key_rec else None),
                     )
                 except ValueError as exc:
                     ai_audit.release_proposal_claim(prop.proposal_id)
-                    ai_audit.log_event(
-                        actor_role="owner",
-                        action="proposal.approve",
-                        outcome="error",
-                        ai_key_id=prop.ai_key_id,
-                        symbol=prop.symbol,
-                        market=prop.market,
-                        reason_text=f"Approval execution failed: {exc}",
-                        related_id=prop.proposal_id,
-                        client_ip=client_ip,
-                    )
                     raise HTTPException(status_code=400, detail=str(exc))
-
-                if order.status == OrderStatus.REJECTED:
-                    reason = order.reject_reason or "Order rejected by broker"
-                    ai_audit.release_proposal_claim(prop.proposal_id)
-                    ai_audit.log_event(
-                        actor_role="owner",
-                        action="proposal.approve",
-                        outcome="error",
-                        ai_key_id=prop.ai_key_id,
-                        symbol=prop.symbol,
-                        market=prop.market,
-                        reason_text=f"Approval execution rejected by broker: {reason}",
-                        related_id=prop.proposal_id,
-                        client_ip=client_ip,
-                    )
-                    raise HTTPException(status_code=400, detail=reason)
-
+                if hasattr(actual_feed, "activate"):
+                    actual_feed.activate(prop.symbol)
                 resolved = ai_audit.resolve_proposal(
                     prop.proposal_id,
                     status="EXECUTED",
                     resolved_by="owner",
-                    resolution_note=req.note or (f"Approved (drift={drift_pct:.2f}%)" if drift_pct else "Approved"),
-                    result_order_id=order.order_id,
-                )
-                prop_cid = ord_req.client_order_id or f"ai-prop-{prop.proposal_id}"
-                _record_order_attr(
-                    order=order,
-                    client_order_id=prop_cid,
-                    source="ai",
-                    ai_key_id=prop.ai_key_id,
-                    ai_key_name=prop.key_name,
-                    proposal_id=prop.proposal_id,
-                    ai_reason=prop.ai_reason,
-                    estimated_usd=prop.estimated_usd,
-                )
-                ai_audit.increment_daily_usage(
-                    prop.ai_key_id, orders_delta=1, volume_usd_delta=prop.estimated_usd
+                    resolution_note=req.note or "Approved trigger proposal",
+                    result_order_id=trg.id,
                 )
                 ai_audit.log_event(
                     actor_role="owner",
@@ -1766,7 +1903,7 @@ def create_api_router(
                     market=prop.market,
                     notional_usd=prop.estimated_usd,
                     reason_text=prop.ai_reason,
-                    related_id=order.order_id,
+                    related_id=trg.id,
                     client_ip=client_ip,
                 )
                 ai_guard.record_success_outcome()
@@ -1776,91 +1913,19 @@ def create_api_router(
                         "proposal_id": prop.proposal_id,
                         "status": "EXECUTED",
                         "resolved_by": "owner",
-                        "result_order_id": order.order_id,
+                        "result_order_id": trg.id,
                     },
                 )
-                ord_payload = order.model_dump(mode="json")
-                ord_payload["client_order_id"] = prop_cid
-                ord_payload["source"] = "ai"
-                ord_payload["ai_key_id"] = prop.ai_key_id
-                ord_payload["ai_proposal_id"] = prop.proposal_id
-                ord_payload["ai_reason"] = prop.ai_reason
-                _cache_client_order(f"agent:{prop.ai_key_id}:{prop_cid}", prop_cid, ord_payload)
                 return {
                     "status": "EXECUTED",
                     "proposal": resolved.model_dump(mode="json") if resolved else prop.model_dump(mode="json"),
-                    "order": ord_payload,
+                    "trigger": trg.model_dump(mode="json"),
                 }
-
-            # Trigger proposal
-            if trigger_service is None:
+            except HTTPException:
+                raise
+            except Exception as exc:
                 ai_audit.release_proposal_claim(prop.proposal_id)
-                raise HTTPException(status_code=503, detail="Trigger service unavailable")
-            trg_req = TriggerCreateRequest(**prop.payload)
-            try:
-                trg = trigger_service.create_trigger(
-                    trigger_id=prop.proposal_id,
-                    symbol=prop.symbol,
-                    trigger_type=trg_req.trigger_type,
-                    price_source=trg_req.price_source.lower() if trg_req.price_source else "last",
-                    operator=trg_req.operator.lower(),
-                    threshold=trg_req.threshold,
-                    side=trg_req.side,
-                    order_type=trg_req.order_type,
-                    limit_price=trg_req.limit_price,
-                    quantity_mode=trg_req.quantity_mode.lower(),
-                    quantity_value=trg_req.quantity_value,
-                    time_in_force=trg_req.time_in_force or "GTC",
-                    linked_trigger_id=trg_req.linked_trigger_id,
-                    source="ai",
-                    ai_key_id=prop.ai_key_id,
-                    ai_proposal_id=prop.proposal_id,
-                    ai_reason=prop.ai_reason,
-                )
-            except ValueError as exc:
-                ai_audit.release_proposal_claim(prop.proposal_id)
-                raise HTTPException(status_code=400, detail=str(exc))
-            if market_of(prop.symbol).code != "US" and hasattr(actual_feed, "activate"):
-                actual_feed.activate(prop.symbol)
-            resolved = ai_audit.resolve_proposal(
-                prop.proposal_id,
-                status="EXECUTED",
-                resolved_by="owner",
-                resolution_note=req.note or "Approved trigger proposal",
-                result_order_id=trg.id,
-            )
-            ai_audit.log_event(
-                actor_role="owner",
-                action="proposal.approve",
-                outcome="allowed",
-                ai_key_id=prop.ai_key_id,
-                symbol=prop.symbol,
-                market=prop.market,
-                notional_usd=prop.estimated_usd,
-                reason_text=prop.ai_reason,
-                related_id=trg.id,
-                client_ip=client_ip,
-            )
-            ai_guard.record_success_outcome()
-            ai_guard._emit(
-                "AI_PROPOSAL_RESOLVED",
-                {
-                    "proposal_id": prop.proposal_id,
-                    "status": "EXECUTED",
-                    "resolved_by": "owner",
-                    "result_order_id": trg.id,
-                },
-            )
-            return {
-                "status": "EXECUTED",
-                "proposal": resolved.model_dump(mode="json") if resolved else prop.model_dump(mode="json"),
-                "trigger": trg.model_dump(mode="json"),
-            }
-        except HTTPException:
-            raise
-        except Exception as exc:
-            ai_audit.release_proposal_claim(prop.proposal_id)
-            raise HTTPException(status_code=500, detail=f"Proposal execution failed: {exc}")
+                raise HTTPException(status_code=500, detail=f"Proposal execution failed: {exc}")
 
     @router.post("/ai/proposals/{proposal_id}/reject", dependencies=[Depends(require_owner)])
     def reject_ai_proposal(

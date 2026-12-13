@@ -784,3 +784,118 @@ def test_pruned_order_reappearing_does_not_rebroadcast_a_fill():
         broker._detect_fill(order)  # venue reappears with the same old fill
 
     assert fills == []
+
+
+def test_zero_last_quote_ignored_by_broker_ledger_and_limit_match():
+    from app.models.trading import Portfolio, Position
+
+    broker = AlpacaPaperBroker(api_key="K", api_secret="S")
+    broker.cached_portfolio = Portfolio(
+        cash=50_000.0,
+        buying_power=50_000.0,
+        total_equity=100_000.0,
+        positions={
+            "SPY": Position(
+                symbol="SPY",
+                quantity=100.0,
+                avg_cost=500.0,
+                current_price=500.0,
+            )
+        },
+    )
+    # Book-only two-sided IEX quote with unknown trade last=0.0 must not clobber mark price to $0.
+    broker.on_quote(Quote(symbol="SPY", bid=499.0, ask=501.0, last=0.0))
+    assert broker.cached_portfolio.positions["SPY"].current_price == 500.0
+
+    ledger = PortfolioLedger(initial_capital=100_000.0)
+    engine = VirtualMatchingEngine(ledger)
+    engine.on_quote(Quote(symbol="SPY", bid=500.0, ask=500.0, last=500.0))
+    buy_fill = engine.submit_order("SPY", OrderSide.BUY, OrderType.MARKET, 10.0)
+    assert buy_fill.status == OrderStatus.FILLED
+
+    # Ledger update_quote and resting LIMIT match must ignore last=0.0 quotes.
+    engine.on_quote(Quote(symbol="SPY", bid=495.0, ask=496.0, last=0.0))
+    assert ledger.get_position("SPY").current_price == 500.0
+
+    lim = engine.submit_order("SPY", OrderSide.BUY, OrderType.LIMIT, 2.0, price=495.0)
+    assert lim.status == OrderStatus.PENDING
+    engine.on_quote(Quote(symbol="SPY", bid=490.0, ask=491.0, last=0.0))
+    assert engine.get_order(lim.order_id).status == OrderStatus.PENDING
+
+
+def test_alpaca_reset_http_error_raises_and_preserves_local_cache(monkeypatch):
+    class _Resp:
+        def __init__(self, status_code: int):
+            self.status_code = status_code
+
+        def raise_for_status(self):
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+    broker = AlpacaPaperBroker(api_key="K", api_secret="S")
+    broker.cached_orders["v-1"] = Order(
+        order_id="v-1",
+        symbol="SPY",
+        side=OrderSide.BUY,
+        order_type=OrderType.LIMIT,
+        quantity=5.0,
+        price=400.0,
+        status=OrderStatus.PENDING,
+    )
+    monkeypatch.setattr(broker.client, "delete", lambda *_a, **_kw: _Resp(500))
+    with pytest.raises(RuntimeError, match="Venue reset failed"):
+        broker.reset(50_000.0)
+    assert "v-1" in broker.cached_orders
+
+
+def test_market_router_virtual_order_prefix_skips_us_broker():
+    from app.engine.market_router import MarketRouterBroker
+
+    class _CountingUSBroker(BaseBroker):
+        def __init__(self):
+            self.get_order_calls = 0
+            self.cancel_order_calls = 0
+
+        def get_portfolio(self):
+            from app.models.trading import Portfolio
+
+            return Portfolio(cash=100_000.0, buying_power=100_000.0, total_equity=100_000.0)
+
+        def get_orders(self):
+            return []
+
+        def get_order(self, order_id: str):
+            self.get_order_calls += 1
+            return None
+
+        def submit_order(self, *args, **kwargs):
+            raise NotImplementedError
+
+        def cancel_order(self, order_id: str):
+            self.cancel_order_calls += 1
+            return None
+
+        def on_quote(self, quote):
+            return []
+
+        def get_position(self, symbol: str):
+            return None
+
+        def register_fill_listener(self, cb):
+            pass
+
+        def reset(self, initial_capital: float = 100000.0):
+            pass
+
+    us = _CountingUSBroker()
+    ledger = PortfolioLedger(initial_capital=100_000.0)
+    virtual = VirtualMatchingEngine(ledger)
+    virtual.on_quote(Quote(symbol="0700.HK", bid=400.0, ask=400.0, last=400.0, market="HK", currency="HKD"))
+    router = MarketRouterBroker(us, virtual)
+
+    hk_lim = router.submit_order("0700.HK", OrderSide.BUY, OrderType.LIMIT, 100.0, price=380.0)
+    assert hk_lim.order_id.startswith("ord_")
+    assert router.get_order(hk_lim.order_id) is not None
+    cancelled = router.cancel_order(hk_lim.order_id)
+    assert cancelled is not None and cancelled.status == OrderStatus.CANCELLED
+    assert us.get_order_calls == 0
+    assert us.cancel_order_calls == 0

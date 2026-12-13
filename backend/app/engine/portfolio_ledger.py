@@ -14,6 +14,7 @@ Every read returns a copy taken under the ledger's lock: handing out the live
 """
 from __future__ import annotations
 
+import math
 import threading
 from typing import List, Optional
 
@@ -72,6 +73,8 @@ class PortfolioLedger:
         clean in-range print, else keep the previous mark.
         """
         symbol = quote.symbol.upper()
+        if quote.last is None or not math.isfinite(quote.last) or quote.last <= 0:
+            return
         with self._lock:
             pos = self.portfolio.positions.get(symbol)
             if pos is None:

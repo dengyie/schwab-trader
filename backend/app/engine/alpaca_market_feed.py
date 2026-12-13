@@ -1032,6 +1032,11 @@ class AlpacaMarketFeedService:
         raw = self.latest_quotes.get(sym)
         return self._decorate_daily(raw) if raw else None
 
+    def _snapshot_ctx(self):
+        """Return ``_snapshot_lock`` or a nullcontext for ``__new__`` test stubs."""
+        lock = getattr(self, "_snapshot_lock", None)
+        return lock if lock is not None else contextlib.nullcontext()
+
     def refresh_daily_stats(self, symbols: Optional[List[str]] = None, force: bool = False) -> None:
         """Refresh per-symbol daily context from the consolidated tape.
 
@@ -1065,7 +1070,7 @@ class AlpacaMarketFeedService:
         # (2026-11-23 review P2). A targeted call also must not advance the
         # global timestamp, or it would postpone the next full sweep by a
         # full TTL.
-        with self._snapshot_lock:
+        with self._snapshot_ctx():
             now = time.time()
             ttl = self._daily_ttl()
             if symbols is None:
@@ -1125,7 +1130,9 @@ class AlpacaMarketFeedService:
     def _save_daily_stats_snapshot(self) -> None:
         if self._stats_store is None:
             return
-        self._stats_store.save({"fetched_at": time.time(), "stats": self.daily_stats})
+        with self._snapshot_ctx():
+            stats_copy = {sym: dict(entry) for sym, entry in self.daily_stats.items()}
+        self._stats_store.save({"fetched_at": time.time(), "stats": stats_copy})
 
     def _daily_ttl(self) -> float:
         """Longer TTL when every venue is shut: a close does not move."""
@@ -1183,7 +1190,8 @@ class AlpacaMarketFeedService:
                 meta = None
             entry = self._daily_from_meta(meta) if meta else {}
             if entry:
-                self.daily_stats[sym] = {**self.daily_stats.get(sym, {}), **entry}
+                with self._snapshot_ctx():
+                    self.daily_stats[sym] = {**self.daily_stats.get(sym, {}), **entry}
             else:
                 missing.append(sym)
         return missing
@@ -1199,12 +1207,13 @@ class AlpacaMarketFeedService:
                 if resp.status_code != 200:
                     return
                 stats = AlpacaDataAdapter.parse_snapshots_response(resp.json())
-                for sym, entry in (stats or {}).items():
-                    # Never let the fallback overwrite a consolidated close.
-                    current = self.daily_stats.get(sym) or {}
-                    if current.get("consolidated"):
-                        continue
-                    self.daily_stats[sym] = {**current, **entry}
+                with self._snapshot_ctx():
+                    for sym, entry in (stats or {}).items():
+                        # Never let the fallback overwrite a consolidated close.
+                        current = self.daily_stats.get(sym) or {}
+                        if current.get("consolidated"):
+                            continue
+                        self.daily_stats[sym] = {**current, **entry}
         except Exception as err:
             logger.warning("Alpaca snapshot refresh failed: %s", err)
 
@@ -1870,6 +1879,12 @@ class AlpacaMarketFeedService:
                 # "upstream-wide outage" park). A fetched_at > 0 empty IS the
                 # terminal fact (floor or young symbol) and stops the walk.
                 if not fetched:
+                    # Non-US symbols only use Yahoo's rolling 59d archive; once
+                    # past ceiling there is no Alpaca archive to fall back to.
+                    span_days = TIMEFRAME_SPAN_DAYS.get(tf)
+                    ceiling = int(time.time()) - span_days * 86400 if span_days else 0
+                    if market_of(sym).code != "US" and ceiling and oldest < ceiling:
+                        return
                     empty_misses += 1
                     failures = 0
                     if empty_misses >= 5:
@@ -1881,15 +1896,11 @@ class AlpacaMarketFeedService:
                     continue
                 empty_misses = 0
                 failures += 1
-                # An empty page at a cursor still inside Yahoo's 59d window
-                # is the sliding-edge artifact, not the floor: Yahoo's oldest
-                # bar moves with "now", so the page can answer empty today
-                # and non-empty tomorrow. Jump the cursor past the ceiling so
-                # the next page routes to the IEX archive instead of
-                # stranding the walk at the seed edge.
                 span_days = TIMEFRAME_SPAN_DAYS.get(tf)
                 ceiling = int(time.time()) - span_days * 86400 if span_days else 0
                 if oldest >= ceiling:
+                    if market_of(sym).code != "US":
+                        return
                     oldest = ceiling - 86400
                     failures = 0
                     await asyncio.sleep(self.DEEP_HIST_PAGE_PACE)
