@@ -18,7 +18,7 @@ export const AssetSnapshot: FC = () => {
   const hasFunds = parseFloat(equity) > 0;
 
   return (
-    <div className={styles.container} onClick={() => navigate('/assets')} style={{ cursor: 'pointer' }}>
+    <div className={styles.container} onClick={() => navigate('/overview')} style={{ cursor: 'pointer' }}>
       <div className={styles.item}>
         <span className={styles.label}>{t.account.totalValue}</span>
         <div className={styles.valueWrapper}>

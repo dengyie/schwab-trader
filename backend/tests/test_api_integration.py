@@ -931,3 +931,25 @@ def test_session_cookie_login_use_and_revoke():
         # The admin token itself still works (script path unchanged)
         resp = client.get("/api/portfolio", headers=AUTH)
         assert resp.status_code == 200
+
+
+def test_spa_cache_headers_and_missing_asset_404(tmp_path, monkeypatch):
+    """Browser routes serving SPA index.html must never be staled across deploys,
+    and missing hashed assets under /assets/ must return 404 instead of HTML."""
+    index_file = tmp_path / "index.html"
+    index_file.write_text("<!doctype html><html><body>ok</body></html>", encoding="utf-8")
+    monkeypatch.setattr(main, "static_dir", str(tmp_path))
+
+    with TestClient(app) as client:
+        spa_resp = client.get("/overview")
+        assert spa_resp.status_code == 200
+        assert "no-cache" in spa_resp.headers.get("cache-control", "").lower()
+        assert "no-store" in spa_resp.headers.get("cache-control", "").lower()
+
+        missing_asset = client.get("/assets/nonexistent-hash.js")
+        assert missing_asset.status_code == 404
+        assert missing_asset.headers.get("content-type", "").startswith("application/json")
+
+        health_resp = client.get("/health")
+        assert health_resp.status_code == 200
+        assert "no-cache" not in health_resp.headers.get("cache-control", "").lower()

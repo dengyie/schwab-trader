@@ -564,6 +564,20 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def _spa_cache_headers(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path.startswith("/api/") or path == "/health":
+        return response
+    if path.startswith("/assets/") and response.status_code == 200:
+        response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
+    elif "text/html" in response.headers.get("content-type", "").lower():
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+    return response
+
 # Mount REST API
 app.include_router(
     create_api_router(
@@ -882,8 +896,19 @@ async def health_probe():
 @app.exception_handler(404)
 async def spa_404_fallback(request: Request, exc):
     index_path = os.path.join(static_dir, "index.html")
-    if os.path.isfile(index_path) and not request.url.path.startswith("/api/"):
-        return FileResponse(index_path)
+    path = request.url.path
+    if (
+        os.path.isfile(index_path)
+        and not path.startswith("/api/")
+        and not path.startswith("/assets/")
+    ):
+        return FileResponse(
+            index_path,
+            headers={
+                "Cache-Control": "no-cache, no-store, must-revalidate",
+                "Pragma": "no-cache",
+            },
+        )
     return JSONResponse(status_code=404, content={"detail": "Not Found"})
 
 

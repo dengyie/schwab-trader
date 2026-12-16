@@ -2,6 +2,8 @@ import { NavLink } from 'react-router-dom';
 import { useI18n } from '../../i18n';
 import { useAiControlStore } from '../../store/aiControlStore';
 import { LiquidGlass } from '../awesome-ui/LiquidGlass';
+import { UiIcon } from '../awesome-ui/UiIcon';
+import { Icon } from '../Icon';
 import styles from './TopNav.module.css';
 
 export function TopNav() {
@@ -23,38 +25,44 @@ export function TopNav() {
           to="/overview"
           className={({ isActive }) => `${styles.navLink} ${isActive ? styles.active : ''}`}
         >
-          {t.nav?.overview || t.wallet?.overview || 'Overview'}
+          <UiIcon name="layers" size={14} />
+          <span>{t.nav?.overview || t.wallet?.overview || 'Overview'}</span>
         </NavLink>
         <NavLink
           to="/trade"
           className={({ isActive }) => `${styles.navLink} ${isActive ? styles.active : ''}`}
         >
-          {t.nav?.trade || 'Trade'}
+          <UiIcon name="zap" size={14} />
+          <span>{t.nav?.trade || 'Trade'}</span>
         </NavLink>
         <NavLink
           to="/markets"
           className={({ isActive }) => `${styles.navLink} ${isActive ? styles.active : ''}`}
         >
-          {t.nav?.markets || 'Markets'}
+          <UiIcon name="globe" size={14} />
+          <span>{t.nav?.markets || 'Markets'}</span>
         </NavLink>
         <NavLink
           to="/wallet"
           className={({ isActive }) => `${styles.navLink} ${isActive ? styles.active : ''}`}
         >
-          {t.nav?.wallet || 'Wallet'}
+          <Icon name="wallet" size="xs" />
+          <span>{t.nav?.wallet || 'Wallet'}</span>
         </NavLink>
         <NavLink
           to="/orders"
           className={({ isActive }) => `${styles.navLink} ${isActive ? styles.active : ''}`}
         >
-          {t.nav?.orders || 'Orders'}
+          <UiIcon name="clock" size={14} />
+          <span>{t.nav?.orders || 'Orders'}</span>
         </NavLink>
         <NavLink
           to="/ai"
           className={({ isActive }) => `${styles.navLink} ${isActive ? styles.active : ''}`}
         >
           <span className="inline-flex items-center gap-1.5">
-            {t.nav?.aiControl || 'AI Control'}
+            <UiIcon name="cpu" size={14} />
+            <span>{t.nav?.aiControl || 'AI Control'}</span>
             {(isKill || pendingCount > 0) && (
               <span className={`${styles.aiBadge} ${isKill ? styles.aiBadgeKill : styles.aiBadgePending}`}>
                 {isKill ? '!' : pendingCount}

@@ -180,12 +180,12 @@
 }
 
 .list::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.06);
+  background: color-mix(in srgb, var(--text-tertiary) 26%, transparent);
   border-radius: 2px;
 }
 
 .list::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.12);
+  background: color-mix(in srgb, var(--text-tertiary) 45%, transparent);
 }
 
 /* 列表项 */
@@ -195,9 +195,9 @@
   justify-content: space-between;
   padding: var(--space-1) var(--space-3);
   cursor: pointer;
-  transition: background 0.1s;
+  transition: background 0.14s ease, box-shadow 0.14s ease;
   border-bottom: 1px solid var(--border-light);
-  min-height: 42px;
+  min-height: 44px;
 }
 
 .item:hover {
@@ -205,11 +205,12 @@
 }
 
 .item.selected {
-  background: var(--accent-alpha);
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 
 .item.selected:hover {
-  background: var(--accent-alpha);
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
 }
 
 .itemLeft {

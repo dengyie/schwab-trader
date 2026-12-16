@@ -69,8 +69,9 @@ h1, h2, h3, h4, h5, h6 {
 .card {
   background: var(--card-bg);
   border: 1px solid var(--card-border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--card-shadow);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-card);
+  transition: border-color var(--transition-normal), box-shadow var(--transition-normal);
 }
 
 .card-header {
@@ -78,12 +79,13 @@ h1, h2, h3, h4, h5, h6 {
   align-items: center;
   justify-content: space-between;
   padding: var(--space-3) var(--space-4);
+  background: color-mix(in srgb, var(--surface-secondary) 52%, transparent);
   border-bottom: 1px solid var(--border-subtle);
   font-weight: var(--font-weight-semibold);
-  font-size: var(--font-size-sm);
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.06em;
 }
 
 .card-body {
@@ -346,17 +348,22 @@ input[type="checkbox"]:focus {
   flex-direction: column;
   height: 100vh;
   overflow: hidden;
+  background-color: var(--color-bg-primary);
+  background-image:
+    radial-gradient(960px 420px at 14% -8%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 65%),
+    radial-gradient(760px 360px at 88% -6%, color-mix(in srgb, var(--ai-accent) 9%, transparent), transparent 65%);
 }
 
 .app-header {
   height: var(--header-height);
   border-bottom: 1px solid var(--color-border-secondary);
   background: var(--surface-glass);
-  backdrop-filter: blur(18px) saturate(160%);
-  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  box-shadow: 0 1px 0 color-mix(in srgb, var(--accent) 8%, transparent);
   display: flex;
   align-items: center;
-  padding: 0 var(--space-4);
+  padding: 0 var(--space-5);
   gap: var(--space-4);
   position: sticky;
   top: 0;

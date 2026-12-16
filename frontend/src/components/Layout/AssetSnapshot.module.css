@@ -3,10 +3,10 @@
   align-items: center;
   gap: var(--space-4);
   padding: 0 var(--space-3);
-  height: 32px;
+  height: 34px;
   background: var(--surface-secondary);
-  border: 1px solid var(--border-primary);
-  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
   transition: all var(--transition-fast);
 }
 

@@ -41,7 +41,7 @@
   flex: 1;
   overflow-y: auto;
   scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.06) transparent;
+  scrollbar-color: color-mix(in srgb, var(--text-tertiary) 25%, transparent) transparent;
 }
 
 .scrollContent::-webkit-scrollbar {

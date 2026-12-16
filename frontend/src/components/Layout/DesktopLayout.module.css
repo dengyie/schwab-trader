@@ -11,16 +11,18 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
-  background: var(--accent-alpha);
+  width: 34px;
+  height: 34px;
+  background: linear-gradient(135deg, var(--accent), var(--ai-accent));
   border-radius: var(--radius-md);
-  color: var(--accent);
+  color: #fff;
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 30%, transparent);
 }
 
 .title {
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-bold);
   font-size: var(--font-size-lg);
+  letter-spacing: -0.025em;
 }
 
 .actions {
@@ -31,18 +33,18 @@
 }
 
 .accountWrapper {
-  margin-left: var(--space-2);
+  margin-left: var(--space-1);
 }
 
 .settingsBtn {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 2rem;
-  height: 2rem;
+  width: 34px;
+  height: 34px;
   background: var(--bg-secondary);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   color: var(--text-secondary);
   cursor: pointer;
   transition: all var(--transition-fast);
@@ -59,8 +61,8 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  height: 2rem;
-  padding: 0 10px;
+  height: 34px;
+  padding: 0 11px;
   border-radius: var(--radius-md);
   background: var(--bg-secondary);
   border: 1px solid var(--border-subtle);

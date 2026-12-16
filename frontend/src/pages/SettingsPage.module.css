@@ -1,7 +1,7 @@
 .container {
   display: flex;
   height: 100%;
-  background: var(--bg-primary);
+  background: transparent;
   overflow: hidden;
 }
 

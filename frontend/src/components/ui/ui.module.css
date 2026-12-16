@@ -23,8 +23,13 @@
 }
 
 .surfaceElevated {
-  background: var(--bg-elevated);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--surface-primary) 96%, var(--accent) 4%),
+    var(--bg-elevated)
+  );
   border-color: var(--border-primary);
+  border-radius: var(--radius-2xl);
   box-shadow: var(--shadow-md);
 }
 

@@ -364,7 +364,8 @@ export function HoldingsBreakdownSection({
           </SurfaceCard>
 
           {/* Recent Activity */}
-          <div className={styles.activityCard}>
+          <SurfaceCard glare padding="none" className="flex-1 flex flex-col">
+          <div className={styles.activityCard} style={{ border: 'none', background: 'transparent' }}>
             <div className={styles.activityHeader}>
               <h3 className={styles.cardTitle}>{t.assets.recentActivity}</h3>
               <button className={styles.viewAllBtn} onClick={() => onNavigate('/orders')}>
@@ -396,10 +397,12 @@ export function HoldingsBreakdownSection({
               )}
             </div>
           </div>
+          </SurfaceCard>
 
           {/* Best Performer */}
           {tradingStats.bestAsset && (
-            <div className={styles.performerCard}>
+            <SurfaceCard glare variant="interactive" padding="none">
+            <div className={styles.performerCard} style={{ border: 'none', background: 'transparent' }}>
               <h3 className={styles.cardTitle}>{t.assets.topPerformer}</h3>
               <div className={styles.performerContent}>
                 <div className={styles.performerIcon}>{tradingStats.bestAsset.asset[0]}</div>
@@ -419,6 +422,7 @@ export function HoldingsBreakdownSection({
                 </button>
               </div>
             </div>
+            </SurfaceCard>
           )}
         </aside>
       </div>

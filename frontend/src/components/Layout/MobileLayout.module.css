@@ -4,7 +4,10 @@
   flex-direction: column;
   height: 100dvh; /* Dynamic viewport height - adapts to browser chrome */
   max-height: 100dvh;
-  background: var(--bg-primary);
+  background-color: var(--bg-primary);
+  background-image:
+    radial-gradient(520px 260px at 12% 0%, color-mix(in srgb, var(--accent) 9%, transparent), transparent 65%),
+    radial-gradient(420px 240px at 88% 4%, color-mix(in srgb, var(--ai-accent) 8%, transparent), transparent 65%);
   overflow: hidden;
 }
 
