@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { useWalletStore } from '../store/walletStore';
 import { useI18n } from '../i18n';
-import { Icon } from '../components/Icon';
-import { StatusIndicator } from '../components/awesome-ui/StatusIndicator';
+import { Icon, type IconName } from '../components/Icon';
+import { PageHeader, SegmentedTabs } from '../components/ui';
 import { useIsMobile } from '../hooks/useMediaQuery';
 import { MobileWalletPage } from './mobile';
 import {
@@ -36,7 +36,7 @@ export function WalletPage() {
     return <MobileWalletPage />;
   }
 
-  const tabs: { id: WalletTab; label: string; icon: any }[] = [
+  const tabs: { id: WalletTab; label: string; icon: IconName }[] = [
     { id: 'overview', label: t.wallet?.overview || 'Overview', icon: 'layout' },
     { id: 'spot', label: t.wallet?.spot || 'Spot', icon: 'wallet' },
     { id: 'funding', label: t.wallet?.funding || 'Funding', icon: 'banknote' },
@@ -46,55 +46,44 @@ export function WalletPage() {
   return (
     <div className={styles.container}>
       {/* Header with Simulated Badge */}
-      <div className={styles.header}>
-        <div className={styles.headerLeft}>
-          <h1 className={styles.title}>
-            <Icon name="wallet" size="lg" />
-            {t.wallet?.title || 'Wallet'}
-          </h1>
-          <StatusIndicator
-            status="online"
-            label={t.wallet?.simulatedBadge || 'Simulated'}
-            className="!py-1 !px-2.5 !text-[11px]"
-          />
-        </div>
-        
-        <div className={styles.headerActions}>
-          {stage !== 'not_created' && (
-            <>
-              <button 
+      <PageHeader
+        title={t.wallet?.title || 'Wallet'}
+        icon="wallet"
+        status={{ state: 'online', label: t.wallet?.simulatedBadge || 'Simulated' }}
+        rightContent={
+          stage !== 'not_created' ? (
+            <div className={styles.headerActions}>
+              <button
+                type="button"
                 className={styles.depositButton}
                 onClick={() => setDepositOpen(true)}
               >
                 <Icon name="download" size="sm" />
                 {t.wallet?.deposit || 'Deposit'}
               </button>
-              <button 
+              <button
+                type="button"
                 className={styles.withdrawButton}
                 onClick={() => setWithdrawOpen(true)}
               >
                 <Icon name="upload" size="sm" />
                 {t.wallet?.withdraw || 'Withdraw'}
               </button>
-            </>
-          )}
-        </div>
-      </div>
+            </div>
+          ) : undefined
+        }
+      />
 
       {/* Tabs */}
       {stage !== 'not_created' && (
-        <div className={styles.tabsContainer}>
-          {tabs.map((tab) => (
-            <button
-              key={tab.id}
-              className={`${styles.tab} ${activeTab === tab.id ? styles.activeTab : ''}`}
-              onClick={() => setActiveTab(tab.id)}
-            >
-              <Icon name={tab.icon} size="sm" />
-              <span>{tab.label}</span>
-            </button>
-          ))}
-        </div>
+        <SegmentedTabs
+          variant="underline"
+          size="md"
+          items={tabs}
+          value={activeTab}
+          onChange={setActiveTab}
+          ariaLabel={t.wallet?.title || 'Wallet'}
+        />
       )}
 
       {/* Main Content */}

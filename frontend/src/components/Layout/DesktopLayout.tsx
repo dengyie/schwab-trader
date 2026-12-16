@@ -57,13 +57,13 @@ export function DesktopLayout() {
           <button
             type="button"
             onClick={() => setCmdOpen(true)}
-            className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--accent)] transition-colors text-xs"
+            className={styles.cmdBtn}
             title="Command Palette (⌘K / Ctrl+K)"
             aria-label="Open command palette"
           >
             <UiIcon name="search" size={13} />
             <span className="hidden xl:inline">{locale === 'zh-CN' ? '快速搜索' : 'Search'}</span>
-            <kbd className="font-mono text-[10px] px-1 py-0.5 rounded bg-[var(--bg-tertiary)] text-[var(--text-tertiary)]">⌘K</kbd>
+            <kbd className={styles.cmdKbd}>⌘K</kbd>
           </button>
           <AssetSnapshot />
           <Link 

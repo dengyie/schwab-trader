@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Icon } from '../Icon';
+import { SegmentedTabs, StatusPill } from '../ui';
 import { useI18n } from '../../i18n';
 import { formatMoney } from '../../utils/money';
 import type { MarketClock } from '../../types/market';
@@ -275,7 +276,7 @@ export function OverviewHeroCard({
           </div>
           <div className={styles.accountBadge}>
             <span>ID: {accountId || 'PTT-DEMO'}</span>
-            <span className={styles.simulatedTag}>{t.assets.paperTrading}</span>
+            <StatusPill tone="warning">{t.assets.paperTrading}</StatusPill>
           </div>
         </div>
 
@@ -418,17 +419,17 @@ export function OverviewHeroCard({
         <div className={styles.chartHeader}>
           <span className={styles.chartTitle}>{t.assets.portfolioGrowth}</span>
           {portfolioHistoryData.length >= 2 && (
-            <div className={styles.timeRangeSelector}>
-              {(['1D', '7D', '30D', 'ALL'] as TimeRange[]).map((range) => (
-                <button
-                  key={range}
-                  className={`${styles.timeRangeBtn} ${timeRange === range ? styles.active : ''}`}
-                  onClick={() => onTimeRangeChange(range)}
-                >
-                  {range}
-                </button>
-              ))}
-            </div>
+            <SegmentedTabs
+              variant="capsule"
+              size="sm"
+              items={(['1D', '7D', '30D', 'ALL'] as TimeRange[]).map((range) => ({
+                id: range,
+                label: range,
+              }))}
+              value={timeRange}
+              onChange={onTimeRangeChange}
+              ariaLabel={t.assets.portfolioGrowth}
+            />
           )}
         </div>
         <div className={styles.chartContainer}>

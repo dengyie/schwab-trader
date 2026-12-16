@@ -275,7 +275,7 @@ h1, h2, h3, h4, h5, h6 {
   visibility: visible;
 }
 
-/* ===== Scrollbar - Subtle Dark Theme ===== */
+/* ===== Scrollbar - Theme Adaptive ===== */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -286,18 +286,18 @@ h1, h2, h3, h4, h5, h6 {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.08);
+  background: color-mix(in srgb, var(--text-tertiary) 30%, transparent);
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.15);
+  background: color-mix(in srgb, var(--text-tertiary) 50%, transparent);
 }
 
 /* Firefox scrollbar */
 * {
   scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.08) transparent;
+  scrollbar-color: color-mix(in srgb, var(--text-tertiary) 30%, transparent) transparent;
 }
 
 /* ===== Custom Checkbox - Dark Theme ===== */
@@ -351,7 +351,9 @@ input[type="checkbox"]:focus {
 .app-header {
   height: var(--header-height);
   border-bottom: 1px solid var(--color-border-secondary);
-  background: var(--color-bg-secondary);
+  background: var(--surface-glass);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
   display: flex;
   align-items: center;
   padding: 0 var(--space-4);
@@ -692,7 +694,7 @@ html, body {
   }
 
   ::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.1);
+    background: color-mix(in srgb, var(--text-tertiary) 35%, transparent);
   }
 }
 

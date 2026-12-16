@@ -2,6 +2,7 @@
 import { useI18n } from '../../i18n';
 import { useAutomationStore } from '../../store/automationStore';
 import { Icon } from '../Icon';
+import { AiSourceTag } from '../ui';
 import { Trigger, TriggerStatus } from '../../types/automation';
 import { formatTime } from '../../utils/timeFormat';
 import styles from './TriggerList.module.css';
@@ -93,20 +94,7 @@ function CompactTriggerRow({ trigger, onDelete, onToggle }: TriggerItemProps) {
       <td>
         <span className={styles.compactSymbol}>{baseAsset}</span>
         {trigger.source === 'ai' && (
-          <span
-            title={trigger.aiReason || 'AI Trigger'}
-            style={{
-              marginLeft: 4,
-              padding: '1px 4px',
-              borderRadius: 4,
-              fontSize: 9,
-              fontWeight: 700,
-              background: 'rgba(139, 92, 246, 0.16)',
-              color: '#8b5cf6',
-            }}
-          >
-            AI
-          </span>
+          <AiSourceTag reason={trigger.aiReason || 'AI Trigger'} className="ml-1" />
         )}
       </td>
       <td>
@@ -170,19 +158,7 @@ function TriggerItem({ trigger, onDelete, onToggle }: TriggerItemProps) {
           <span className={styles.symbol}>{trigger.symbol}</span>
           <span className={styles.type}>{(automationStrings.type as any)[trigger.type] || trigger.type}</span>
           {trigger.source === 'ai' && (
-            <span
-              title={trigger.aiReason || 'AI Trigger'}
-              style={{
-                padding: '2px 5px',
-                borderRadius: 4,
-                fontSize: 10,
-                fontWeight: 700,
-                background: 'rgba(139, 92, 246, 0.16)',
-                color: '#8b5cf6',
-              }}
-            >
-              AI
-            </span>
+            <AiSourceTag reason={trigger.aiReason || 'AI Trigger'} />
           )}
         </div>
         {getStatusBadge(trigger.status)}

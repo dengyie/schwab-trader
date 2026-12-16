@@ -4,6 +4,7 @@ import { useI18n } from '../../i18n';
 import { Icon } from '../../components/Icon';
 import { MobileHeader } from '../../components/Layout';
 import { MobileSegmentedControl, MobileDrawer } from '../../components/mobile';
+import { AiSourceTag } from '../../components/ui';
 import type { PaperOrder, OrderStatus } from '../../types/trading';
 import styles from './OrdersPage.mobile.module.css';
 
@@ -70,20 +71,7 @@ function OrderCard({ order, onCancel, onSelect }: {
             {isBuy ? 'BUY' : 'SELL'}
           </span>
           {order.source === 'ai' && (
-            <span
-              title={order.aiReason || 'AI Order'}
-              style={{
-                marginLeft: 4,
-                padding: '2px 5px',
-                borderRadius: 4,
-                fontSize: 10,
-                fontWeight: 700,
-                background: 'rgba(139, 92, 246, 0.16)',
-                color: '#8b5cf6',
-              }}
-            >
-              AI
-            </span>
+            <AiSourceTag reason={order.aiReason || 'AI Order'} className="ml-1" />
           )}
         </div>
         <span className={`${styles.statusBadge} ${status.className}`}>
@@ -159,20 +147,7 @@ function TradeCard({ fill, order }: {
             {isBuy ? 'BUY' : 'SELL'}
           </span>
           {order.source === 'ai' && (
-            <span
-              title={order.aiReason || 'AI Order'}
-              style={{
-                marginLeft: 4,
-                padding: '2px 5px',
-                borderRadius: 4,
-                fontSize: 10,
-                fontWeight: 700,
-                background: 'rgba(139, 92, 246, 0.16)',
-                color: '#8b5cf6',
-              }}
-            >
-              AI
-            </span>
+            <AiSourceTag reason={order.aiReason || 'AI Order'} className="ml-1" />
           )}
         </div>
         <span className={styles.timeText}>{formatTime(fill.time)}</span>

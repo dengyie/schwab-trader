@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { CodeBlock } from '../awesome-ui/CodeBlock';
 import { EmptyState } from '../awesome-ui/EmptyState';
 import { UiIcon } from '../awesome-ui/UiIcon';
+import { MarketBadge, StatusPill, SurfaceCard } from '../ui';
 import { useI18n } from '../../i18n';
 import { useAiControlStore } from '../../store/aiControlStore';
 import type { AgentScope, AiKeySummary, ExecutionMode } from '../../types/ai';
@@ -230,7 +231,8 @@ export function AgentKeysManager() {
       </div>
 
       {showForm && (
-        <form onSubmit={handleSubmit} className={`${styles.panelCard} flex flex-col gap-4`}>
+        <SurfaceCard padding="md">
+        <form onSubmit={handleSubmit} className="flex flex-col gap-4">
           {formError && (
             <div className="text-xs text-[var(--color-error)] font-medium">{formError}</div>
           )}
@@ -468,12 +470,13 @@ export function AgentKeysManager() {
             </button>
           </div>
         </form>
+        </SurfaceCard>
       )}
 
       {keys.length === 0 ? (
-        <div className={styles.panelCard}>
+        <SurfaceCard padding="md">
           <EmptyState icon="lock" title={t.aiControl.noKeys} description={t.aiControl.noKeysDesc} />
-        </div>
+        </SurfaceCard>
       ) : (
         <div className="flex flex-col gap-3">
           {keys.map((k) => {
@@ -485,31 +488,24 @@ export function AgentKeysManager() {
                 : 0;
 
             return (
-              <div key={k.key_id} className={styles.panelCard}>
+              <SurfaceCard key={k.key_id} glare padding="md">
                 <div className={styles.metaRow}>
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold text-sm text-[var(--text-primary)]">{k.name}</span>
                     <code className="text-xs px-1.5 py-0.5 rounded bg-[var(--surface-secondary)] text-[var(--text-secondary)]">
                       {k.key_prefix}•••
                     </code>
-                    <span
-                      className={`${styles.badge} ${
-                        isActive
-                          ? styles.badgeSuccess
-                          : isRevoked
-                            ? styles.badgeDanger
-                            : styles.badgeWarning
-                      }`}
+                    <StatusPill
+                      tone={isActive ? 'success' : isRevoked ? 'danger' : 'warning'}
+                      dot
                     >
                       {isActive
                         ? t.aiControl.statusActive
                         : isRevoked
                           ? t.aiControl.statusRevoked
                           : t.aiControl.statusPaused}
-                    </span>
-                    <span className={`${styles.badge} ${styles.badgeInfo}`}>
-                      {k.policy.execution_mode}
-                    </span>
+                    </StatusPill>
+                    <StatusPill tone="info">{k.policy.execution_mode}</StatusPill>
                   </div>
 
                   {!isRevoked && (
@@ -575,14 +571,12 @@ export function AgentKeysManager() {
 
                 <div className="flex flex-wrap gap-1.5 my-2.5">
                   {k.scopes.map((sc) => (
-                    <span key={sc} className={`${styles.badge} ${styles.badgeNeutral}`}>
+                    <StatusPill key={sc} tone="neutral">
                       {sc}
-                    </span>
+                    </StatusPill>
                   ))}
                   {k.policy.allowed_markets.map((mkt) => (
-                    <span key={mkt} className={`${styles.badge} ${styles.badgeInfo}`}>
-                      {mkt}
-                    </span>
+                    <MarketBadge key={mkt} market={mkt} />
                   ))}
                 </div>
 
@@ -605,7 +599,7 @@ export function AgentKeysManager() {
                     {k.last_used_at ? new Date(k.last_used_at).toLocaleString(locale) : t.aiControl.neverUsed}
                   </div>
                 </div>
-              </div>
+              </SurfaceCard>
             );
           })}
         </div>

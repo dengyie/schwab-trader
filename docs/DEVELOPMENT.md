@@ -111,13 +111,15 @@ schwab-trader/
         ├── store/                        # authStore、marketsStore、marketStore、tradingStore、walletStore、watchlistStore、automationStore、notificationStore
         ├── utils/                        # theme.ts、money.ts、orderValidation.ts、sessionStats.ts、timeFormat.ts、errorHandler.ts
         ├── components/
-        │   ├── awesome-ui/               # LiquidGlass、SpotlightGlareCard、AnimatedCounter、StatusIndicator 等 9 原语
+        │   ├── awesome-ui/               # LiquidGlass、SpotlightGlareCard、AnimatedCounter、StatusIndicator、AgentStepTimeline、ToolCallBadge 等 13 原语
+        │   ├── ui/                       # Token-native 设计原语（SurfaceCard、StatTile、StatusPill、PageHeader、SegmentedTabs、SearchInput、ModalDrawer + ui.test.tsx）
+        │   ├── AiControl/                # AI 急停/熔断横幅、HITL 审批台、Key 管理、审计归因与 7 层风控时间线
         │   ├── Chart/                    # TradingView Lightweight Charts 5.x + 左滑深史自动预填
         │   ├── Layout/                   # AdaptiveLayout（768px 断点完全分叉 DesktopLayout / MobileLayout）
         │   ├── OrderEntry/               # Desktop 下单台（与 MobileOrderEntry 共享 utils/orderValidation.ts）
         │   ├── Overview/                 # OverviewHeroCard、GlobalIndicesSection、HoldingsBreakdownSection
         │   └── GlobalCommandPalette.tsx  # Cmd/Ctrl+K 快速跳转、标的直达、主题/语言切换
-        └── pages/                        # AssetDetailPage(/overview)、TradePage、MarketsPage、WalletPage、OrdersPage、SettingsPage、AuthPage + pages/mobile/*
+        └── pages/                        # AssetDetailPage(/overview)、TradePage、MarketsPage、WalletPage、OrdersPage、AiControlPage(/ai)、SettingsPage、AuthPage + pages/mobile/*
 ```
 
 ---
@@ -212,9 +214,10 @@ schwab-trader/
 
 ### 6.1 布局与路由策略 (`App.tsx` + `Layout/`)
 
-- **代码拆分路由**：`/overview`（默认首屏 `AssetDetailPage` 全球大盘+收益总览）、`/trade`、`/markets`、`/wallet`、`/orders`、`/settings`、`/auth`（遗留 `/assets` 重定向至 `/overview`）。
+- **代码拆分路由**：`/overview`（默认首屏 `AssetDetailPage` 全球大盘+收益总览）、`/trade`、`/markets`、`/wallet`、`/orders`、`/ai`（AI 管控控制台）、`/settings`、`/auth`（遗留 `/assets` 重定向至 `/overview`）。
 - **桌面/移动双树与共用校验**：`AdaptiveLayout` 使用 `useIsMobile()`（`max-width: 768px`）切换 `DesktopLayout`（顶部胶囊 `LiquidGlass` + `TopNav` + `GlobalCommandPalette` `⌘K`）与 `MobileLayout`（`src/pages/mobile/*` + `BottomNav`）；桌面 `OrderEntry.tsx` 与移动 `MobileOrderEntry.tsx` 均采用标量 store selector 并共用 `utils/orderValidation.ts` 的购买力分级、整手/小数步进、CN 涨跌停、最小跳动对齐与收盘排队提示。
 - **总览模块拆分**：`AssetDetailPage.tsx` 拆分为 `components/Overview/{OverviewHeroCard,GlobalIndicesSection,HoldingsBreakdownSection}.tsx` 与 `overviewFormatters.ts`（并从 `AssetDetailPage.tsx` 重导出 `chartTimeLabels`）。
+- **统一设计系统原语 (`components/ui/`)**：以 `tokens.css` 语义令牌封装 `SurfaceCard`、`StatusPill`、`AiSourceTag`、`MarketBadge`、`StatTile`、`PageHeader`、`SectionHeader`、`SegmentedTabs`、`SearchInput` 与 `ModalDrawer`，包裹复用 `awesome-ui/` 原语（含 `AgentStepTimeline` 与 `ToolCallBadge`）并配合三态 `ThemeToggle variant="segmented"` 保证 Light/Dark 模式视觉一致。
 
 ### 6.2 数据流、Worker 与状态清理
 
@@ -308,6 +311,11 @@ ssh aws-oregon "sudo -n /opt/schwab-trader/backend/.venv/bin/python -" < scripts
    - 引擎与缓存：`alpaca_broker.py` & `portfolio_ledger.py` & `matching_engine.py` 忽略 `last <= 0` 无成交盘口、`reset()` 检查 HTTP >= 400 并锁保护时钟/历史缓存、`submit_order` 按市场最小跳动舍入、`order_attribution_context` 同步传递虚拟撮合归因；`market_router.py` `ord_` 虚拟单号优先本地查询；`bar_cache.py` 分离 RAM `_order` 与磁盘历史 `_hist_order` 索引；`alpaca_market_feed.py` `_snapshot_ctx()` 保护 `daily_stats` 并发读写（兼容 `__new__` 单测桩）并收敛非美股 Yahoo 深史探测上限。
    - AI 风控、Trigger 与路由：`AiRiskGuard.key_lock` 串行化同 Key 并发下单/建触发器/审批；`ai_guard.py` 统一 `_open_order_reservations`（`quote_fn` 跨标的估值）与 `_capital_check_error` 对齐 `TriggerCreateRequest` / `check_trigger_execution`（含 `allow_margin=false` `percent BUY`、整手、做空敞口与 `reset_circuit` 净值重基）；`ai_audit.py` 提供 `get_order_attributions_for` 批量查询并精准限定 `max_orders_per_hour`/冷却计量范围；`trigger_service.py` `REJECTED` 标记 `failed` 且保留 OCO 兄弟；`routes.py` 引用计数 `_acquire_in_flight`、`model-context` `portfolio:read` 隔离、`get_order_attributions_for` 批量查询及全市场 `feed.activate`；`main.py` / `websocket_manager.py` 增加 `exc_info` 脱敏、`/ws` 握手末期 Key 复核及慢消费者 `close()`。
    - 前端与部署运维：`GlobalCommandPalette.tsx` 恢复主题快捷键标注、`OrdersPage.mobile.tsx` `useCallback` 稳定源筛选、`marketDataWorker.ts` 追踪清理重连定时器、`AgentKeysManager.tsx` 校验 `max_position_pct`、CI/生产切换至 UpCloud 芝加哥 `upcloud-2c4-us`（`scripts/prod_audit.py` 自适应 `/etc/schwab-trader.env` 与 `/opt/schwab-trader/.env`）。
+9. **[已落地] 前端 `awesome-ui-kit` UI 组件化重构与 Light/Dark 优雅打磨（2026-12-16）**
+   - 设计系统原语 (`frontend/src/components/ui/*`)：新增 Token-Native 原语层 `SurfaceCard`、`StatusPill`、`AiSourceTag`、`MarketBadge`、`StatTile`、`PageHeader`、`SectionHeader`、`SegmentedTabs`、`SearchInput` 与 `ModalDrawer`（无障碍 `Escape`/ARIA 对话框 + `tablist`），并从 `awesome-ui` 补齐 `AgentStepTimeline` 与 `ToolCallBadge`（共 13 原语），消除各页面 `!important` 与内联紫色 `AI` 标签重复代码；
+   - Light/Dark 令牌与导航打磨：修复 `tokens.css` Light 模式缺失 `--color-bg-hover`/`--color-bg-active`、新增 `--surface-glass`/`--shadow-card`/`--ai-accent*`，修复 `global.css` 滚动条适配并升级 `.app-header` / `BottomNav` 磨砂玻璃顶底栏；`ThemeToggle` 支持 `compact`/`segmented`（Light/System/Dark）并嵌入 `AccountMenu` 与 `SettingsPage`；重绘 `AiStrategyRadar.tsx` 去除硬编码暗色 class；
+   - 页面级全面组件化：完成 `AssetDetailPage` & `Overview/*`、`MarketsPage`、`OrdersPage` & `OrdersPage.mobile`、`WalletPage` & `AccountOverviewCard`、`SettingsPage`、`OpenOrders`、`TriggerList`、`TopNav`、`DesktopLayout` 与双端 `/ai` 控制台改造（在 `GlobalPolicyAndMcpPanel` 呈现实时 7 层风控 `AgentStepTimeline`，在 `AuditAndAttributionPanel` 增加近期 `ToolCallBadge` 工具调用检查器）；
+   - 验证结果：新增 `frontend/src/components/ui/ui.test.tsx`（7 项渲染/可访问性单测），前端 `tsc` 0 错、Vitest **`20 files / 179 passed`**、Vite 构建通过；后端 `pytest` **`460 passed, 1 skipped`**。
 
 ### 远期扩展规划（非阻塞）
 

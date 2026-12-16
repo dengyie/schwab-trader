@@ -5,21 +5,53 @@
   width: 32px;
   height: 32px;
   padding: 0;
-  background: transparent;
-  border: 1px solid var(--color-border-primary);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
-  color: var(--color-text-secondary);
+  color: var(--text-secondary);
   cursor: pointer;
   transition: all var(--transition-fast);
 }
 
 .toggle:hover {
-  color: var(--color-text-primary);
-  background: var(--color-bg-hover);
-  border-color: var(--color-border-focus);
+  color: var(--text-primary);
+  background: var(--surface-hover);
+  border-color: var(--accent);
 }
 
+.segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  background: var(--surface-secondary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+}
 
+.segmentedBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: calc(var(--radius-lg) - 3px);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
 
+.segmentedBtn:hover:not(.segmentedBtnActive) {
+  color: var(--text-primary);
+}
 
-
+.segmentedBtnActive {
+  background: var(--surface-primary);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+  font-weight: var(--font-weight-semibold);
+  box-shadow: var(--shadow-xs);
+}

@@ -10,7 +10,7 @@ import { useMarketStore, selectMarketClock } from '../store/marketStore';
 import { useI18n } from '../i18n';
 import { useIsMobile } from '../hooks/useMediaQuery';
 import { MobileHeader } from '../components/Layout';
-import { Icon } from '../components/Icon';
+import { PageHeader } from '../components/ui';
 import { StatusIndicator, type StatusType } from '../components/awesome-ui/StatusIndicator';
 import {
   OverviewHeroCard,
@@ -560,12 +560,15 @@ export function AssetDetailPage() {
       {isMobile && <MobileHeader title={t.nav.overview || 'Overview'} />}
 
       {/* Page Header & Global Session Strip */}
-      <div className={styles.pageHeader}>
-        <div className={styles.pageHeading}>
-          <h1 className={styles.pageTitle}>{t.assets.title}</h1>
-          <span className={styles.pageSubtitle}>{t.assets.subtitle}</span>
-        </div>
-        <div className={styles.pageHeaderRight}>
+      <PageHeader
+        title={t.assets.title}
+        subtitle={t.assets.subtitle}
+        uiIcon="layers"
+        onRefresh={handleRefreshAll}
+        refreshing={refreshingMarkets}
+        refreshLabel={t.assets.refresh}
+        className={styles.pageHeader}
+        rightContent={
           <div className={styles.sessionRibbon}>
             {MARKET_CODES.map((code) => {
               const clk = clockOf(code);
@@ -579,16 +582,8 @@ export function AssetDetailPage() {
               );
             })}
           </div>
-          <button
-            className={styles.refreshBtn}
-            onClick={handleRefreshAll}
-            disabled={refreshingMarkets}
-          >
-            <Icon name="refresh-cw" size="xs" />
-            <span>{t.assets.refresh}</span>
-          </button>
-        </div>
-      </div>
+        }
+      />
 
       {/* Hero Section - Portfolio Value & Returns */}
       <OverviewHeroCard

@@ -1,6 +1,8 @@
 import React from 'react';
 import { ModelContext, Quote } from '../types';
-import { Cpu, ArrowUpRight, ArrowDownRight, Target, Shield, Copy, Check } from 'lucide-react';
+import { UiIcon } from './awesome-ui/UiIcon';
+import { Icon } from './Icon';
+import { StatusPill, SurfaceCard } from './ui';
 
 interface AiStrategyRadarProps {
   modelContext: ModelContext | null;
@@ -51,87 +53,115 @@ export const AiStrategyRadar: React.FC<AiStrategyRadarProps> = ({
   };
 
   return (
-    <div className="h-full flex flex-col justify-between text-xs font-sans select-none p-3">
+    <div className="h-full flex flex-col justify-between gap-2 text-xs font-sans select-none p-3 text-[var(--text-primary)]">
       {/* Top Header */}
-      <div className="flex items-center justify-between border-b border-white/[0.06] pb-2">
+      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-2">
         <div className="flex items-center gap-2">
-          <div className="p-1 rounded-md bg-purple-500/15 border border-purple-500/30 text-purple-400">
-            <Cpu className="w-3.5 h-3.5" />
+          <div className="p-1.5 rounded-lg bg-[var(--ai-accent-bg)] border border-[var(--ai-accent-border)] text-[var(--ai-accent)]">
+            <UiIcon name="cpu" size={14} />
           </div>
-          <div>
-            <span className="font-bold text-slate-100 flex items-center gap-1.5">
-              <span>Multi-Factor Signal Radar</span>
-              <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-purple-950/60 text-purple-400 border border-purple-800/40">
-                RSI14 + SMA20
-              </span>
-            </span>
+          <div className="font-bold text-[var(--text-primary)] flex items-center gap-2">
+            <span>Multi-Factor Signal Radar</span>
+            <StatusPill tone="ai" className="text-[10px] font-mono">
+              RSI14 + SMA20
+            </StatusPill>
           </div>
         </div>
 
         <button
+          type="button"
           onClick={handleCopyApi}
-          className="text-[10px] font-mono px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 text-slate-300 border border-white/10 transition-colors flex items-center gap-1"
+          className="text-[10px] font-mono px-2.5 py-1 rounded-md bg-[var(--surface-secondary)] hover:bg-[var(--surface-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-subtle)] transition-colors flex items-center gap-1"
         >
-          {copied ? <Check className="w-2.5 h-2.5 text-emerald-400" /> : <Copy className="w-2.5 h-2.5 text-cyan-400" />}
+          <UiIcon
+            name={copied ? 'check' : 'copy'}
+            size={11}
+            className={copied ? 'text-[var(--color-price-up)]' : 'text-[var(--accent)]'}
+          />
           <span>JSON API</span>
         </button>
       </div>
 
       {/* Middle: Probabilities & Factors Grid */}
-      <div className="grid grid-cols-3 gap-3 my-2">
+      <div className="grid grid-cols-3 gap-2.5 my-1">
         {/* Signal & Probabilities */}
-        <div className="p-2.5 rounded-xl bg-white/[0.02] border border-white/[0.05] space-y-1">
-          <div className="flex justify-between items-center text-[10px] text-slate-400">
+        <SurfaceCard padding="sm" className="space-y-1.5">
+          <div className="flex justify-between items-center text-[10px] text-[var(--text-tertiary)]">
             <span>Prediction</span>
-            <span className={`font-bold ${isBull ? 'text-emerald-400' : 'text-rose-400'}`}>
+            <StatusPill
+              tone={!hasReading ? 'neutral' : isBull ? 'success' : 'danger'}
+              dot={hasReading}
+            >
               {hasReading ? (isBull ? 'ACCUMULATE' : 'TRIM/SHORT') : 'NO DATA'}
+            </StatusPill>
+          </div>
+          <div className="text-base font-bold font-mono text-[var(--text-primary)]">
+            {hasReading ? `${longProb}%` : '—'}{' '}
+            <span className="text-[10px] text-[var(--text-tertiary)] font-sans font-normal">
+              Heuristic score
             </span>
           </div>
-          <div className="text-base font-bold font-mono text-slate-100">
-            {hasReading ? `${longProb}%` : '—'} <span className="text-[10px] text-slate-500 font-sans font-normal">Heuristic score</span>
+          <div className="h-1.5 w-full bg-[var(--surface-tertiary)] rounded-full overflow-hidden flex">
+            <div className="bg-[var(--color-price-up)] h-full transition-all" style={{ width: `${longProb}%` }} />
+            <div className="bg-[var(--color-price-down)] h-full transition-all" style={{ width: `${shortProb}%` }} />
           </div>
-          <div className="h-1.5 w-full bg-slate-800 rounded-full overflow-hidden flex">
-            <div className="bg-emerald-500 h-full" style={{ width: `${longProb}%` }} />
-            <div className="bg-rose-500 h-full" style={{ width: `${shortProb}%` }} />
-          </div>
-        </div>
+        </SurfaceCard>
 
         {/* Momentum & RSI */}
-        <div className="p-2.5 rounded-xl bg-white/[0.02] border border-white/[0.05] space-y-1 font-mono">
-          <div className="flex justify-between items-center text-[10px] text-slate-400 font-sans">
+        <SurfaceCard padding="sm" className="space-y-1.5 font-mono">
+          <div className="flex justify-between items-center text-[10px] text-[var(--text-tertiary)] font-sans">
             <span>Momentum</span>
-            <span className="text-cyan-400 font-semibold">{hasReading ? `${momentumScore}/100` : '—'}</span>
+            <span className="text-[var(--accent)] font-semibold">
+              {hasReading ? `${momentumScore}/100` : '—'}
+            </span>
           </div>
-          <div className="text-sm font-bold text-slate-200">
+          <div className="text-sm font-bold text-[var(--text-primary)]">
             RSI: {rsi === null ? '—' : rsi.toFixed(1)}
           </div>
-          <div className="text-[10px] text-slate-400 font-sans">
-            {rsi === null ? '等待实时行情' : (rsi > 70 ? 'Overbought zone' : (rsi < 30 ? 'Oversold zone' : 'Neutral continuation'))}
+          <div className="text-[10px] text-[var(--text-secondary)] font-sans">
+            {rsi === null
+              ? '等待实时行情'
+              : rsi > 70
+                ? 'Overbought zone'
+                : rsi < 30
+                  ? 'Oversold zone'
+                  : 'Neutral continuation'}
           </div>
-        </div>
+        </SurfaceCard>
 
         {/* Target and Stop Levels */}
-        <div className="p-2.5 rounded-xl bg-white/[0.02] border border-white/[0.05] space-y-1 font-mono">
-          <div className="flex justify-between items-center text-[10px] text-slate-400 font-sans">
-            <span className="flex items-center gap-1"><Target className="w-2.5 h-2.5 text-emerald-400" /> Target</span>
-            <span className="text-emerald-400 font-bold">{targetPrice === null ? '—' : `$${targetPrice.toFixed(2)}`}</span>
+        <SurfaceCard padding="sm" className="space-y-1.5 font-mono">
+          <div className="flex justify-between items-center text-[10px] text-[var(--text-tertiary)] font-sans">
+            <span className="flex items-center gap-1">
+              <Icon name="target" size="xs" className="text-[var(--color-price-up)]" />
+              Target
+            </span>
+            <span className="text-[var(--color-price-up)] font-bold">
+              {targetPrice === null ? '—' : `$${targetPrice.toFixed(2)}`}
+            </span>
           </div>
-          <div className="flex justify-between items-center text-[10px] text-slate-400 font-sans">
-            <span className="flex items-center gap-1"><Shield className="w-2.5 h-2.5 text-rose-400" /> Stop</span>
-            <span className="text-rose-400 font-bold">{stopLossPrice === null ? '—' : `$${stopLossPrice.toFixed(2)}`}</span>
+          <div className="flex justify-between items-center text-[10px] text-[var(--text-tertiary)] font-sans">
+            <span className="flex items-center gap-1">
+              <Icon name="shield" size="xs" className="text-[var(--color-price-down)]" />
+              Stop
+            </span>
+            <span className="text-[var(--color-price-down)] font-bold">
+              {stopLossPrice === null ? '—' : `$${stopLossPrice.toFixed(2)}`}
+            </span>
           </div>
-          <div className="text-[9px] text-slate-500 font-sans">
+          <div className="text-[9px] text-[var(--text-tertiary)] font-sans">
             Heuristic ±2.5% / ±1.2% brackets
           </div>
-        </div>
+        </SurfaceCard>
       </div>
 
       {/* Action Footer */}
-      <div className="flex items-center justify-between pt-1 border-t border-white/[0.04]">
-        <span className="text-[10px] text-slate-400">
+      <div className="flex items-center justify-between pt-2 border-t border-[var(--border-subtle)]">
+        <span className="text-[10px] text-[var(--text-tertiary)] font-mono">
           Basis: RSI(14) + SMA(20) from /api/market/model-context
         </span>
         <button
+          type="button"
           disabled={!hasReading}
           onClick={() => {
             if (lastPrice === null) return;
@@ -141,10 +171,14 @@ export const AiStrategyRadar: React.FC<AiStrategyRadarProps> = ({
               stopPrice: stopLossPrice ?? undefined,
             });
           }}
-          className="px-2.5 py-1 rounded-lg bg-gradient-to-r from-purple-600/30 to-cyan-600/30 hover:from-purple-600/40 hover:to-cyan-600/40 text-cyan-300 border border-cyan-500/30 font-semibold text-[10px] flex items-center gap-1 transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
+          className="px-2.5 py-1 rounded-lg bg-[var(--ai-accent-bg)] hover:opacity-90 text-[var(--ai-accent)] border border-[var(--ai-accent-border)] font-semibold text-[10px] flex items-center gap-1 transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
         >
           <span>{hasReading ? `Auto-fill ${recSide} Setup` : 'Auto-fill unavailable'}</span>
-          {isBull ? <ArrowUpRight className="w-3 h-3 text-emerald-400" /> : <ArrowDownRight className="w-3 h-3 text-rose-400" />}
+          <Icon
+            name={isBull ? 'trending-up' : 'trending-down'}
+            size="xs"
+            className={isBull ? 'text-[var(--color-price-up)]' : 'text-[var(--color-price-down)]'}
+          />
         </button>
       </div>
     </div>

@@ -3,13 +3,7 @@ import { Link } from 'react-router-dom';
 import { useAuthStore } from '../../store/authStore';
 import { useI18n } from '../../i18n';
 import { Icon } from '../Icon';
-import {
-  getStoredThemePreference,
-  resolveTheme,
-  toggleResolvedTheme,
-  THEME_CHANGE_EVENT,
-  type ResolvedTheme,
-} from '../../utils/theme';
+import { ThemeToggle } from '../ThemeToggle/ThemeToggle';
 import styles from './AccountMenu.module.css';
 
 export const AccountMenu: React.FC = () => {
@@ -17,18 +11,6 @@ export const AccountMenu: React.FC = () => {
   const { user, logout } = useAuthStore();
   const [isOpen, setIsOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
-
-  const [theme, setTheme] = useState<ResolvedTheme>(() =>
-    resolveTheme(getStoredThemePreference()),
-  );
-
-  useEffect(() => {
-    const sync = () => setTheme(resolveTheme(getStoredThemePreference()));
-    window.addEventListener(THEME_CHANGE_EVENT, sync);
-    return () => window.removeEventListener(THEME_CHANGE_EVENT, sync);
-  }, []);
-
-  const toggleTheme = () => setTheme(toggleResolvedTheme());
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -115,20 +97,12 @@ export const AccountMenu: React.FC = () => {
               <span>{t.accountOverview?.viewWallet || (t.common?.login === '登录' ? '钱包' : 'Wallet')}</span>
             </Link>
 
-            <button 
-              className={styles.menuItem}
-              onClick={(e) => {
-                e.preventDefault();
-                toggleTheme();
-              }}
-            >
-              <Icon name={theme === 'light' ? 'moon' : 'sun'} size="xs" />
-              <span>
-                {theme === 'light' 
-                  ? (t.common?.login === '登录' ? '深色模式' : 'Dark Mode') 
-                  : (t.common?.login === '登录' ? '日间模式' : 'Light Mode')}
+            <div className={styles.menuSection}>
+              <span className={styles.sectionLabel}>
+                {t.settings?.display?.theme || (t.common?.login === '登录' ? '主题外观' : 'APPEARANCE')}
               </span>
-            </button>
+              <ThemeToggle variant="segmented" />
+            </div>
             
             <div className={styles.divider} />
             

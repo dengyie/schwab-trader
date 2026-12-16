@@ -50,9 +50,40 @@
 }
 
 .settingsBtn:hover {
-  background: var(--bg-tertiary);
-  border-color: var(--border-default);
+  background: var(--surface-hover);
+  border-color: var(--accent);
   color: var(--text-primary);
+}
+
+.cmdBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 2rem;
+  padding: 0 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: var(--font-size-xs);
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+
+.cmdBtn:hover {
+  color: var(--text-primary);
+  background: var(--surface-hover);
+  border-color: var(--accent);
+}
+
+.cmdKbd {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  background: var(--surface-secondary);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-tertiary);
 }
 
 .main {

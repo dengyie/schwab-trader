@@ -1,7 +1,7 @@
 import { Icon } from '../Icon';
 import { Sparkline } from '../Chart/Sparkline';
-import { SpotlightGlareCard } from '../awesome-ui/SpotlightGlareCard';
 import { AnimatedCounter } from '../awesome-ui/AnimatedCounter';
+import { MarketBadge, SectionHeader, SurfaceCard } from '../ui';
 import { useI18n } from '../../i18n';
 import { MARKET_CODES } from '../../store/marketsStore';
 import { formatMoney, formatPriceByDecimals, priceDecimalsFor } from '../../utils/money';
@@ -55,16 +55,16 @@ export function GlobalIndicesSection({
 
   return (
     <section className={styles.marketSection}>
-      <div className={styles.sectionHeader}>
-        <h2 className={styles.sectionTitle}>
-          <Icon name="globe" size="sm" />
-          {t.assets.globalMarketsPulse}
-        </h2>
-        <button className={styles.viewAllBtn} onClick={onViewAllMarkets}>
-          {t.assets.viewAllMarkets}
-          <Icon name="chevron-right" size="xs" />
-        </button>
-      </div>
+      <SectionHeader
+        icon="globe"
+        title={t.assets.globalMarketsPulse}
+        action={
+          <button type="button" className={styles.viewAllBtn} onClick={onViewAllMarkets}>
+            {t.assets.viewAllMarkets}
+            <Icon name="chevron-right" size="xs" />
+          </button>
+        }
+      />
 
       <div className={styles.globalMarketsGrid}>
         {MARKET_CODES.map((code) => {
@@ -78,17 +78,17 @@ export function GlobalIndicesSection({
               : `1 USD ≈ ${(1 / fxRate).toFixed(2)} ${def?.currency}`;
 
           return (
-            <SpotlightGlareCard
+            <SurfaceCard
               key={code}
-              glareOpacity={0.14}
-              enableTilt={false}
-              className={`${styles.marketGroupCard} !rounded-xl !bg-[var(--bg-secondary)] !border-[var(--border-subtle)] !text-[var(--text-primary)] !shadow-none`}
+              glare
+              padding="none"
+              className={styles.marketGroupCard}
             >
               <div className={styles.marketGroupInner}>
                 <div className={styles.marketGroupHeader}>
                   <div>
                     <div className={styles.marketGroupTitleRow}>
-                      <span className={styles.marketCodeBadge}>{code}</span>
+                      <MarketBadge market={code} />
                       <span className={styles.marketGroupName}>
                         {(t.assets.marketNames as Record<string, string>)[code] || def?.name || code}
                       </span>
@@ -158,7 +158,7 @@ export function GlobalIndicesSection({
                   )}
                 </div>
               </div>
-            </SpotlightGlareCard>
+            </SurfaceCard>
           );
         })}
       </div>

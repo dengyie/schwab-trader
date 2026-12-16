@@ -1,8 +1,6 @@
-import type { CSSProperties } from 'react';
 import { Icon, type IconName } from '../Icon';
-import { SpotlightGlareCard } from '../awesome-ui/SpotlightGlareCard';
 import { EmptyState } from '../awesome-ui/EmptyState';
-import { AnimatedCounter } from '../awesome-ui/AnimatedCounter';
+import { MarketBadge, SearchInput, SectionHeader, StatTile, SurfaceCard } from '../ui';
 import { useI18n } from '../../i18n';
 import { formatMoney, priceDecimalsFor } from '../../utils/money';
 import {
@@ -20,55 +18,6 @@ import {
   type SortOrder,
 } from './overviewFormatters';
 import styles from '../../pages/AssetDetailPage.module.css';
-
-function StatCard({
-  label,
-  value,
-  subValue,
-  icon,
-  color,
-  onClick,
-}: {
-  label: string;
-  value: string | number;
-  subValue?: string;
-  icon: IconName;
-  color: 'blue' | 'green' | 'orange' | 'purple' | 'red';
-  onClick?: () => void;
-}) {
-  const colorMap = {
-    blue: 'var(--color-info)',
-    green: 'var(--color-success)',
-    orange: 'var(--color-warning)',
-    purple: '#8b5cf6',
-    red: 'var(--color-error)',
-  };
-
-  return (
-    <SpotlightGlareCard
-      glareOpacity={0.14}
-      enableTilt={false}
-      onClick={onClick}
-      className={`!rounded-xl !bg-[var(--bg-secondary)] !border-[var(--border-subtle)] !text-[var(--text-primary)] !shadow-none ${onClick ? styles.clickable : ''}`}
-      style={{ '--stat-color': colorMap[color] } as CSSProperties}
-    >
-      <div className={styles.statCard} style={{ border: 'none', background: 'transparent' }}>
-        <div className={styles.statIcon}>
-          <Icon name={icon} size="sm" />
-        </div>
-        <div className={styles.statContent}>
-          <span className={styles.statValue}>
-            {typeof value === 'number'
-              ? (value === 0 ? '0' : <AnimatedCounter target={value} duration={650} />)
-              : value}
-          </span>
-          <span className={styles.statLabel}>{label}</span>
-          {subValue && <span className={styles.statSub}>{subValue}</span>}
-        </div>
-      </div>
-    </SpotlightGlareCard>
-  );
-}
 
 function ActivityItem({
   type,
@@ -160,40 +109,40 @@ export function HoldingsBreakdownSection({
       {/* Quick Stats */}
       <section className={styles.statsSection}>
         <div className={styles.statsGrid}>
-          <StatCard
+          <StatTile
             label={t.assets.openPositions}
             value={tradingStats.positionCount}
             icon="briefcase"
-            color="blue"
+            tone="blue"
             onClick={() => onNavigate('/trade')}
           />
-          <StatCard
+          <StatTile
             label={t.assets.openOrders}
             value={tradingStats.openOrderCount}
             icon="list"
-            color="orange"
+            tone="orange"
             onClick={() => onNavigate('/orders')}
           />
-          <StatCard
+          <StatTile
             label={t.assets.activeTriggers}
             value={tradingStats.activeTriggerCount}
             icon="zap"
-            color="purple"
+            tone="purple"
             onClick={() => onNavigate('/orders')}
           />
-          <StatCard
+          <StatTile
             label={t.assets.volume24h}
             value={formatCompactUsd(tradingStats.volume24h)}
             icon="bar-chart-2"
-            color="green"
+            tone="green"
           />
-          <StatCard
+          <StatTile
             label={t.assets.totalTrades}
             value={tradingStats.totalTrades}
             icon="repeat"
-            color="blue"
+            tone="blue"
           />
-          <StatCard
+          <StatTile
             label={t.assets.winRate}
             value={tradingStats.winRate === null ? '—' : `${tradingStats.winRate.toFixed(0)}%`}
             subValue={
@@ -204,7 +153,7 @@ export function HoldingsBreakdownSection({
                   : t.assets.belowAverage
             }
             icon="target"
-            color={
+            tone={
               tradingStats.winRate === null
                 ? 'blue'
                 : tradingStats.winRate >= 50
@@ -219,23 +168,18 @@ export function HoldingsBreakdownSection({
       <div className={styles.mainGrid}>
         {/* Asset Holdings */}
         <section className={styles.assetsSection}>
-          <div className={styles.sectionHeader}>
-            <h2 className={styles.sectionTitle}>
-              <Icon name="wallet" size="sm" />
-              {t.assets.assetHoldings}
-            </h2>
-            <div className={styles.tableControls}>
-              <div className={styles.searchBox}>
-                <Icon name="search" size="xs" />
-                <input
-                  type="text"
-                  placeholder={t.assets.searchAssets}
-                  value={searchQuery}
-                  onChange={(e) => onSearchChange(e.target.value)}
-                />
-              </div>
-            </div>
-          </div>
+          <SectionHeader
+            icon="wallet"
+            title={t.assets.assetHoldings}
+            action={
+              <SearchInput
+                value={searchQuery}
+                onChange={onSearchChange}
+                placeholder={t.assets.searchAssets}
+                ariaLabel={t.assets.searchAssets}
+              />
+            }
+          />
 
           <div className={styles.tableWrapper}>
             <table className={styles.assetTable}>
@@ -289,9 +233,7 @@ export function HoldingsBreakdownSection({
                           <div className={styles.assetInfo}>
                             <span className={styles.assetSymbol}>
                               {asset.asset}
-                              {!asset.isCash && (
-                                <span className={styles.marketBadgeInline}>{asset.market}</span>
-                              )}
+                              {!asset.isCash && <MarketBadge market={asset.market} />}
                             </span>
                             <span className={styles.assetAlloc}>
                               {allocation.toFixed(1)}% {t.assets.ofPortfolio}
@@ -357,11 +299,7 @@ export function HoldingsBreakdownSection({
         {/* Side Panel */}
         <aside className={styles.sidePanel}>
           {/* Market Exposure Breakdown */}
-          <SpotlightGlareCard
-            glareOpacity={0.12}
-            enableTilt={false}
-            className="!rounded-xl !bg-[var(--bg-secondary)] !border-[var(--border-subtle)] !text-[var(--text-primary)] !shadow-none"
-          >
+          <SurfaceCard glare padding="none">
             <div className={styles.allocationCard} style={{ border: 'none', background: 'transparent' }}>
               <h3 className={styles.cardTitle}>{t.assets.marketAllocation}</h3>
               <div className={styles.allocationList}>
@@ -388,14 +326,10 @@ export function HoldingsBreakdownSection({
                 })}
               </div>
             </div>
-          </SpotlightGlareCard>
+          </SurfaceCard>
 
           {/* Top Allocations */}
-          <SpotlightGlareCard
-            glareOpacity={0.12}
-            enableTilt={false}
-            className="!rounded-xl !bg-[var(--bg-secondary)] !border-[var(--border-subtle)] !text-[var(--text-primary)] !shadow-none"
-          >
+          <SurfaceCard glare padding="none">
             <div className={styles.allocationCard} style={{ border: 'none', background: 'transparent' }}>
               <h3 className={styles.cardTitle}>{t.assets.portfolioAllocation}</h3>
               <div className={styles.allocationList}>
@@ -427,7 +361,7 @@ export function HoldingsBreakdownSection({
                 })}
               </div>
             </div>
-          </SpotlightGlareCard>
+          </SurfaceCard>
 
           {/* Recent Activity */}
           <div className={styles.activityCard}>

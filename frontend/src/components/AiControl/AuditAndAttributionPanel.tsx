@@ -1,18 +1,19 @@
 import { EmptyState } from '../awesome-ui/EmptyState';
-import { SpotlightGlareCard } from '../awesome-ui/SpotlightGlareCard';
+import { ToolCallBadge } from '../awesome-ui/ToolCallBadge';
+import { SectionHeader, StatTile, StatusPill, SurfaceCard, type PillTone } from '../ui';
 import { useI18n } from '../../i18n';
 import { useAiControlStore } from '../../store/aiControlStore';
 import styles from './AiControl.module.css';
 
-function outcomeClass(outcome: string): string {
-  if (outcome === 'allowed') return styles.badgeSuccess;
-  if (outcome === 'queued_hitl') return styles.badgeWarning;
-  if (outcome === 'dry_run') return styles.badgeInfo;
-  return styles.badgeDanger;
+function outcomeTone(outcome: string): PillTone {
+  if (outcome === 'allowed') return 'success';
+  if (outcome === 'queued_hitl') return 'warning';
+  if (outcome === 'dry_run') return 'info';
+  return 'danger';
 }
 
 export function AuditAndAttributionPanel() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const auditEvents = useAiControlStore((s) => s.auditEvents);
   const attribution = useAiControlStore((s) => s.attribution);
   const keys = useAiControlStore((s) => s.keys);
@@ -26,55 +27,64 @@ export function AuditAndAttributionPanel() {
   return (
     <div className="flex flex-col gap-4">
       <div className={styles.safetyGrid}>
-        <SpotlightGlareCard
-          className={`${styles.panelCard} !bg-[var(--surface-primary)] !border-[var(--border-primary)] !text-[var(--text-primary)]`}
-        >
-          <div className="text-xs text-[var(--text-tertiary)]">{t.aiControl.attributionHuman}</div>
-          <div className="text-lg font-bold text-[var(--text-primary)] mt-1 tabular-nums">
-            ${human.volume_usd.toFixed(2)}{' '}
-            <span className="text-xs font-normal text-[var(--text-tertiary)]">
-              ({human.orders_count} {t.aiControl.ordersLabel})
+        <StatTile
+          label={t.aiControl.attributionHuman}
+          value={human.volume_usd}
+          prefix="$"
+          decimals={2}
+          icon="layers"
+          tone="blue"
+          badge={
+            <StatusPill tone="neutral">
+              {human.orders_count} {t.aiControl.ordersLabel}
+            </StatusPill>
+          }
+          subValue={
+            <span
+              className={
+                human.realized_pnl_usd >= 0 ? 'text-[var(--color-success)]' : 'text-[var(--color-error)]'
+              }
+            >
+              {t.aiControl.realizedPnlLabel}: {human.realized_pnl_usd >= 0 ? '+' : ''}$
+              {human.realized_pnl_usd.toFixed(2)}
             </span>
-          </div>
-          <div
-            className={`text-xs font-medium mt-1 tabular-nums ${
-              human.realized_pnl_usd >= 0 ? 'text-[var(--color-success)]' : 'text-[var(--color-error)]'
-            }`}
-          >
-            {t.aiControl.realizedPnlLabel}: {human.realized_pnl_usd >= 0 ? '+' : ''}
-            ${human.realized_pnl_usd.toFixed(2)}
-          </div>
-        </SpotlightGlareCard>
+          }
+        />
 
-        <SpotlightGlareCard
-          className={`${styles.panelCard} !bg-[var(--surface-primary)] !border-[var(--border-primary)] !text-[var(--text-primary)]`}
-        >
-          <div className="text-xs text-[var(--text-tertiary)]">{t.aiControl.attributionAi}</div>
-          <div className="text-lg font-bold text-[var(--text-primary)] mt-1 tabular-nums">
-            ${aiTotal.volume_usd.toFixed(2)}{' '}
-            <span className="text-xs font-normal text-[var(--text-tertiary)]">
-              ({aiTotal.orders_count} {t.aiControl.ordersLabel})
+        <StatTile
+          label={t.aiControl.attributionAi}
+          value={aiTotal.volume_usd}
+          prefix="$"
+          decimals={2}
+          icon="zap"
+          tone="purple"
+          highlight
+          badge={
+            <StatusPill tone="ai">
+              {aiTotal.orders_count} {t.aiControl.ordersLabel}
+            </StatusPill>
+          }
+          subValue={
+            <span
+              className={
+                aiTotal.realized_pnl_usd >= 0 ? 'text-[var(--color-success)]' : 'text-[var(--color-error)]'
+              }
+            >
+              {t.aiControl.realizedPnlLabel}: {aiTotal.realized_pnl_usd >= 0 ? '+' : ''}$
+              {aiTotal.realized_pnl_usd.toFixed(2)}
             </span>
-          </div>
-          <div
-            className={`text-xs font-medium mt-1 tabular-nums ${
-              aiTotal.realized_pnl_usd >= 0 ? 'text-[var(--color-success)]' : 'text-[var(--color-error)]'
-            }`}
-          >
-            {t.aiControl.realizedPnlLabel}: {aiTotal.realized_pnl_usd >= 0 ? '+' : ''}
-            ${aiTotal.realized_pnl_usd.toFixed(2)}
-          </div>
-        </SpotlightGlareCard>
+          }
+        />
       </div>
 
       {attribution && attribution.by_key.length > 0 && (
         <div className="flex flex-wrap gap-2">
           {attribution.by_key.map((bucket) => (
-            <div key={bucket.key_id || bucket.label} className={`${styles.badge} ${styles.badgeNeutral}`}>
+            <StatusPill key={bucket.key_id || bucket.label} tone="neutral">
               <span>{bucket.label}</span>
               <span>· {bucket.orders_count}</span>
               <span>· ${bucket.volume_usd.toFixed(0)}</span>
-            </div>
+            </StatusPill>
           ))}
         </div>
       )}
@@ -110,20 +120,20 @@ export function AuditAndAttributionPanel() {
       </div>
 
       {auditEvents.length === 0 ? (
-        <div className={styles.panelCard}>
+        <SurfaceCard padding="md">
           <EmptyState icon="clock" title={t.aiControl.noAuditEvents} />
-        </div>
+        </SurfaceCard>
       ) : (
         <>
           <div className="flex flex-col gap-2 md:hidden">
             {auditEvents.map((ev) => (
-              <div key={ev.id} className={styles.panelCard}>
+              <SurfaceCard key={ev.id} padding="md">
                 <div className={styles.metaRow}>
                   <div className="flex items-center gap-2 text-xs">
                     <span className="font-mono font-semibold text-[var(--text-primary)]">{ev.action}</span>
                     {ev.symbol && <span className="font-semibold text-[var(--text-primary)]">{ev.symbol}</span>}
                   </div>
-                  <span className={`${styles.badge} ${outcomeClass(ev.outcome)}`}>{ev.outcome}</span>
+                  <StatusPill tone={outcomeTone(ev.outcome)}>{ev.outcome}</StatusPill>
                 </div>
                 <div className="flex flex-wrap justify-between gap-2 text-[11px] text-[var(--text-tertiary)] mt-1.5">
                   <span>
@@ -143,7 +153,7 @@ export function AuditAndAttributionPanel() {
                     {ev.reason_text || '—'}
                   </div>
                 )}
-              </div>
+              </SurfaceCard>
             ))}
           </div>
 
@@ -181,9 +191,7 @@ export function AuditAndAttributionPanel() {
                       {ev.notional_usd != null ? `$${ev.notional_usd.toFixed(2)}` : '—'}
                     </td>
                     <td>
-                      <span className={`${styles.badge} ${outcomeClass(ev.outcome)}`}>
-                        {ev.outcome}
-                      </span>
+                      <StatusPill tone={outcomeTone(ev.outcome)}>{ev.outcome}</StatusPill>
                     </td>
                     <td className={styles.detailCell}>
                       {ev.block_code && (
@@ -198,6 +206,36 @@ export function AuditAndAttributionPanel() {
               </tbody>
             </table>
           </div>
+
+          {/* Expandable Recent Tool Call Inspector */}
+          <SurfaceCard padding="md" className="flex flex-col gap-2">
+            <SectionHeader
+              uiIcon="terminal"
+              title={locale === 'zh-CN' ? '近期 Agent 工具调用检查器' : 'Recent Tool Call Inspector'}
+              badge={<StatusPill tone="ai">{Math.min(5, auditEvents.length)}</StatusPill>}
+            />
+            <div className="flex flex-col">
+              {auditEvents.slice(0, 5).map((ev) => (
+                <ToolCallBadge
+                  key={`tool-${ev.id}`}
+                  name={`${ev.action}${ev.symbol ? ` · ${ev.symbol}` : ''}`}
+                  status={
+                    ev.outcome === 'allowed' || ev.outcome === 'queued_hitl' || ev.outcome === 'dry_run'
+                      ? 'success'
+                      : 'error'
+                  }
+                  args={{
+                    actor: ev.key_prefix ? `${ev.actor_role} (${ev.key_prefix})` : ev.actor_role,
+                    market: ev.market ?? undefined,
+                    notional_usd: ev.notional_usd ?? undefined,
+                    created_at: ev.created_at,
+                  }}
+                  output={ev.reason_text || ev.outcome}
+                  error={ev.block_code || undefined}
+                />
+              ))}
+            </div>
+          </SurfaceCard>
         </>
       )}
     </div>

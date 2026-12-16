@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { AnimatedCounter } from '../awesome-ui/AnimatedCounter';
 import { StatusIndicator } from '../awesome-ui/StatusIndicator';
 import { UiIcon } from '../awesome-ui/UiIcon';
+import { StatTile, StatusPill, SurfaceCard } from '../ui';
 import { useI18n } from '../../i18n';
 import { useAiControlStore } from '../../store/aiControlStore';
 import styles from './AiControl.module.css';
@@ -28,7 +28,7 @@ export function AiSafetyBanner() {
 
   if (!status) {
     return (
-      <div className={styles.panelCard}>
+      <SurfaceCard padding="md">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
             <UiIcon
@@ -53,7 +53,7 @@ export function AiSafetyBanner() {
             </button>
           )}
         </div>
-      </div>
+      </SurfaceCard>
     );
   }
 
@@ -72,7 +72,7 @@ export function AiSafetyBanner() {
     <div className={styles.safetySection}>
       <div className={styles.safetyGrid}>
         {/* Kill Switch Control */}
-        <div className={isKill ? styles.killSwitchCardActive : styles.panelCard}>
+        <SurfaceCard variant={isKill ? 'danger' : 'default'} padding="md">
           <div className={styles.killHeader}>
             <div>
               <div className="flex items-center gap-2">
@@ -170,10 +170,10 @@ export function AiSafetyBanner() {
               </div>
             </>
           )}
-        </div>
+        </SurfaceCard>
 
         {/* Circuit Breaker Card */}
-        <div className={styles.panelCard}>
+        <SurfaceCard variant={circuit === 'OPEN' ? 'danger' : 'default'} padding="md">
           <div className={styles.killHeader}>
             <div>
               <div className="flex items-center gap-2">
@@ -193,17 +193,12 @@ export function AiSafetyBanner() {
               </p>
             </div>
 
-            <span
-              className={`${styles.badge} ${
-                circuit === 'CLOSED'
-                  ? styles.badgeSuccess
-                  : circuit === 'HALF_OPEN'
-                    ? styles.badgeWarning
-                    : styles.badgeDanger
-              }`}
+            <StatusPill
+              tone={circuit === 'CLOSED' ? 'success' : circuit === 'HALF_OPEN' ? 'warning' : 'danger'}
+              dot
             >
               {circuit}
-            </span>
+            </StatusPill>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
@@ -246,29 +241,33 @@ export function AiSafetyBanner() {
               </button>
             </div>
           )}
-        </div>
+        </SurfaceCard>
       </div>
 
       {/* KPI Strip */}
       <div className={styles.kpiRow}>
-        <div className={styles.kpiCard}>
-          <div className={styles.kpiLabel}>{t.aiControl.pendingProposals}</div>
-          <div className={styles.kpiValue}>
-            <AnimatedCounter target={status?.pending_proposals ?? 0} decimals={0} duration={400} />
-          </div>
-        </div>
-        <div className={styles.kpiCard}>
-          <div className={styles.kpiLabel}>{t.aiControl.activeKeys}</div>
-          <div className={styles.kpiValue}>
-            {status?.keys_active ?? 0} <span className="text-xs font-normal text-[var(--text-tertiary)]">/ {status?.keys_total ?? 0}</span>
-          </div>
-        </div>
-        <div className={styles.kpiCard}>
-          <div className={styles.kpiLabel}>{t.aiControl.dailyVolumeUsd}</div>
-          <div className={styles.kpiValue}>
-            <AnimatedCounter target={status?.daily_ai_volume_usd ?? 0} prefix="$" decimals={2} duration={400} />
-          </div>
-        </div>
+        <StatTile
+          label={t.aiControl.pendingProposals}
+          value={status?.pending_proposals ?? 0}
+          icon="clock"
+          tone={(status?.pending_proposals ?? 0) > 0 ? 'orange' : 'neutral'}
+          highlight={(status?.pending_proposals ?? 0) > 0}
+        />
+        <StatTile
+          label={t.aiControl.activeKeys}
+          value={status?.keys_active ?? 0}
+          suffix={` / ${status?.keys_total ?? 0}`}
+          icon="shield"
+          tone="purple"
+        />
+        <StatTile
+          label={t.aiControl.dailyVolumeUsd}
+          value={status?.daily_ai_volume_usd ?? 0}
+          prefix="$"
+          decimals={2}
+          icon="bar-chart-2"
+          tone="blue"
+        />
       </div>
     </div>
   );

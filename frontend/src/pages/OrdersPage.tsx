@@ -6,9 +6,14 @@ import { useMarketsStore } from '../store/marketsStore';
 import { usdValue } from '../utils/money';
 import { Icon, IconName } from '../components/Icon';
 import { EmptyState } from '../components/awesome-ui/EmptyState';
-import { SpotlightGlareCard } from '../components/awesome-ui/SpotlightGlareCard';
-import { AnimatedCounter } from '../components/awesome-ui/AnimatedCounter';
-import { StatusIndicator } from '../components/awesome-ui/StatusIndicator';
+import {
+  AiSourceTag,
+  ModalDrawer,
+  PageHeader,
+  SearchInput,
+  SegmentedTabs,
+  StatTile,
+} from '../components/ui';
 import { useIsMobile } from '../hooks/useMediaQuery';
 import { MobileOrdersPage } from './mobile';
 import { TriggerList, ExecutionLogList } from '../components/AutomationPanel';
@@ -80,88 +85,6 @@ function getStatusConfig(status: OrderStatus): { text: string; className: string
   return configs[status] || { text: status, className: '', icon: 'circle' };
 }
 
-// Mini Sparkline 组件
-function MiniSparkline({ data, color }: { data: number[]; color: 'green' | 'red' | 'blue' }) {
-  if (data.length < 2) return null;
-  const min = Math.min(...data);
-  const max = Math.max(...data);
-  const range = max - min || 1;
-  const width = 60;
-  const height = 20;
-  
-  const points = data.map((v, i) => {
-    const x = (i / (data.length - 1)) * width;
-    const y = height - ((v - min) / range) * height;
-    return `${x},${y}`;
-  }).join(' ');
-
-  const colorMap = {
-    green: 'var(--color-price-up)',
-    red: 'var(--color-price-down)',
-    blue: 'var(--color-info)',
-  };
-
-  return (
-    <svg width={width} height={height} className={styles.sparkline}>
-      <polyline
-        points={points}
-        fill="none"
-        stroke={colorMap[color]}
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-// 统计卡片组件
-function StatCard({ 
-  label, 
-  value, 
-  subValue, 
-  trend, 
-  icon, 
-  sparkData,
-  sparkColor,
-  highlight 
-}: { 
-  label: string; 
-  value: string | number; 
-  subValue?: string;
-  trend?: 'up' | 'down' | 'neutral';
-  icon: IconName;
-  sparkData?: number[];
-  sparkColor?: 'green' | 'red' | 'blue';
-  highlight?: boolean;
-}) {
-  return (
-    <SpotlightGlareCard
-      glareOpacity={0.14}
-      enableTilt={false}
-      className="!rounded-xl !bg-[var(--bg-secondary)] !border-[var(--border-subtle)] !text-[var(--text-primary)] !shadow-none"
-    >
-    <div className={`${styles.statCard} ${highlight ? styles.highlight : ''}`} style={{ border: 'none', background: 'transparent' }}>
-      <div className={styles.statHeader}>
-        <Icon name={icon} size="sm" className={styles.statIcon} />
-        <span className={styles.statLabel}>{label}</span>
-      </div>
-      <div className={styles.statBody}>
-        <span className={`${styles.statValue} ${trend === 'up' ? 'price-up' : trend === 'down' ? 'price-down' : ''}`}>
-          {typeof value === 'number'
-            ? (value === 0 ? '0' : <AnimatedCounter target={value} duration={600} />)
-            : value}
-        </span>
-        {sparkData && sparkColor && <MiniSparkline data={sparkData} color={sparkColor} />}
-      </div>
-      {subValue && (
-        <span className={styles.statSubValue}>{subValue}</span>
-      )}
-    </div>
-    </SpotlightGlareCard>
-  );
-}
-
 // 订单表格行组件
 function OrderTableRow({ 
   order, 
@@ -205,20 +128,7 @@ function OrderTableRow({
           {isBuy ? 'BUY' : 'SELL'}
         </span>
         {order.source === 'ai' && (
-          <span
-            title={order.aiReason || 'AI Order'}
-            style={{
-              marginLeft: 6,
-              padding: '2px 5px',
-              borderRadius: 4,
-              fontSize: 10,
-              fontWeight: 700,
-              background: 'rgba(139, 92, 246, 0.16)',
-              color: '#8b5cf6',
-            }}
-          >
-            AI
-          </span>
+          <AiSourceTag reason={order.aiReason || 'AI Order'} className="ml-1.5" />
         )}
       </td>
       <td className={styles.typeCell}>
@@ -311,20 +221,7 @@ function TradeTableRow({
           {isBuy ? 'BUY' : 'SELL'}
         </span>
         {order.source === 'ai' && (
-          <span
-            title={order.aiReason || 'AI Order'}
-            style={{
-              marginLeft: 6,
-              padding: '2px 5px',
-              borderRadius: 4,
-              fontSize: 10,
-              fontWeight: 700,
-              background: 'rgba(139, 92, 246, 0.16)',
-              color: '#8b5cf6',
-            }}
-          >
-            AI
-          </span>
+          <AiSourceTag reason={order.aiReason || 'AI Order'} className="ml-1.5" />
         )}
       </td>
       <td className={`${styles.priceCell} tabular-nums`}>
@@ -365,16 +262,14 @@ function OrderDetailDrawer({
   const totalFee = order.fills.reduce((sum, fill) => sum + parseFloat(fill.fee), 0);
 
   return (
-    <div className={styles.drawerOverlay} onClick={onClose}>
-      <div className={styles.drawer} onClick={e => e.stopPropagation()}>
-        <div className={styles.drawerHeader}>
-          <h3 className={styles.drawerTitle}>Order Details</h3>
-          <button className={styles.drawerClose} onClick={onClose}>
-            <Icon name="x" size="sm" />
-          </button>
-        </div>
-        
-        <div className={styles.drawerBody}>
+    <ModalDrawer
+      open
+      onClose={onClose}
+      title="Order Details"
+      subtitle={`${order.symbol} · ${order.type.toUpperCase()}`}
+      headerExtra={order.source === 'ai' ? <AiSourceTag reason={order.aiReason} /> : undefined}
+    >
+      <div className="flex flex-col gap-4">
           {/* Order Summary */}
           <div className={styles.detailSection}>
             <div className={styles.detailRow}>
@@ -510,9 +405,8 @@ function OrderDetailDrawer({
               <span className={`${styles.detailValue} ${styles.orderId}`}>{order.clientOrderId}</span>
             </div>
           </div>
-        </div>
       </div>
-    </div>
+    </ModalDrawer>
   );
 }
 
@@ -886,61 +780,64 @@ export function OrdersPage() {
     <div className={styles.container}>
       {/* Header Dashboard */}
       <div className={styles.header}>
-        <div className={styles.headerTop}>
-          <div className={styles.titleSection}>
-            <h1 className={styles.pageTitle}>
-              <Icon name="layers" size="lg" />
-              Order Management
-            </h1>
-            <StatusIndicator status="online" label="Paper Trading" className="!py-1 !px-2.5 !text-[11px]" />
-          </div>
-          <div className={styles.headerActions}>
-            <button className={styles.exportBtn} onClick={handleExportCsv}>
+        <PageHeader
+          icon="layers"
+          title="Order Management"
+          status={{ state: 'online', label: 'Paper Trading' }}
+          rightContent={
+            <button type="button" className={styles.exportBtn} onClick={handleExportCsv}>
               <Icon name="download" size="sm" />
               Export
             </button>
-          </div>
-        </div>
-        
+          }
+        />
+
         {/* Stats Dashboard */}
         <div className={styles.statsGrid}>
-          <StatCard 
-            label="Open Orders" 
-            value={stats.openCount} 
+          <StatTile
+            label="Open Orders"
+            value={stats.openCount}
             icon="list"
+            tone={stats.openCount > 0 ? 'blue' : 'neutral'}
             highlight={stats.openCount > 0}
           />
-          <StatCard 
-            label="Filled Orders" 
-            value={stats.filled} 
+          <StatTile
+            label="Filled Orders"
+            value={stats.filled}
             icon="check-circle"
+            tone="green"
           />
-          <StatCard 
-            label="Total Trades" 
-            value={stats.totalTrades} 
+          <StatTile
+            label="Total Trades"
+            value={stats.totalTrades}
             icon="activity"
+            tone="blue"
           />
-          <StatCard 
-            label="Total Volume" 
-            value={formatMoney(stats.totalVolume)} 
+          <StatTile
+            label="Total Volume"
+            value={formatMoney(stats.totalVolume)}
             icon="bar-chart-2"
+            tone="blue"
             sparkData={stats.dailyVolumes}
-            sparkColor="blue"
+            sparkColor="var(--color-info)"
           />
-          <StatCard 
-            label="1H Volume" 
-            value={formatMoney(stats.recentVolume)} 
+          <StatTile
+            label="1H Volume"
+            value={formatMoney(stats.recentVolume)}
             icon="clock"
+            tone="blue"
           />
-          <StatCard 
-            label="Total Fees" 
-            value={`$${stats.totalFees.toFixed(2)}`} 
+          <StatTile
+            label="Total Fees"
+            value={`$${stats.totalFees.toFixed(2)}`}
             icon="percent"
+            tone="orange"
           />
-          <StatCard 
-            label="Active Triggers" 
-            value={stats.triggerCount} 
+          <StatTile
+            label="Active Triggers"
+            value={stats.triggerCount}
             icon="zap"
+            tone={stats.triggerCount > 0 ? 'purple' : 'neutral'}
             highlight={stats.triggerCount > 0}
           />
         </div>
@@ -948,59 +845,40 @@ export function OrdersPage() {
 
       {/* Tabs & Filters */}
       <div className={styles.toolbar}>
-        <div className={styles.tabs}>
-          <button 
-            className={`${styles.tab} ${activeTab === 'open' ? styles.active : ''}`}
-            onClick={() => setActiveTab('open')}
-          >
-            <Icon name="list" size="xs" />
-            Open Orders
-            {stats.openCount > 0 && <span className={styles.badge}>{stats.openCount}</span>}
-          </button>
-          <button 
-            className={`${styles.tab} ${activeTab === 'history' ? styles.active : ''}`}
-            onClick={() => setActiveTab('history')}
-          >
-            <Icon name="history" size="xs" />
-            Order History
-          </button>
-          <button 
-            className={`${styles.tab} ${activeTab === 'trades' ? styles.active : ''}`}
-            onClick={() => setActiveTab('trades')}
-          >
-            <Icon name="repeat" size="xs" />
-            Trade History
-          </button>
-          <button 
-            className={`${styles.tab} ${activeTab === 'automation' ? styles.active : ''}`}
-            onClick={() => setActiveTab('automation')}
-          >
-            <Icon name="zap" size="xs" />
-            Automation
-            {stats.triggerCount > 0 && <span className={styles.badge}>{stats.triggerCount}</span>}
-          </button>
-          <button 
-            className={`${styles.tab} ${activeTab === 'analytics' ? styles.active : ''}`}
-            onClick={() => setActiveTab('analytics')}
-          >
-            <Icon name="pie-chart" size="xs" />
-            Analytics
-          </button>
-        </div>
+        <SegmentedTabs
+          variant="underline"
+          size="md"
+          items={[
+            {
+              id: 'open' as TabType,
+              label: 'Open Orders',
+              icon: 'list',
+              badge: stats.openCount > 0 ? stats.openCount : undefined,
+            },
+            { id: 'history' as TabType, label: 'Order History', icon: 'history' },
+            { id: 'trades' as TabType, label: 'Trade History', icon: 'repeat' },
+            {
+              id: 'automation' as TabType,
+              label: 'Automation',
+              icon: 'zap',
+              badge: stats.triggerCount > 0 ? stats.triggerCount : undefined,
+            },
+            { id: 'analytics' as TabType, label: 'Analytics', icon: 'pie-chart' },
+          ]}
+          value={activeTab}
+          onChange={setActiveTab}
+          ariaLabel="Order tabs"
+        />
 
         {/* Filters */}
         {activeTab !== 'automation' && activeTab !== 'analytics' && (
           <div className={styles.filters}>
-            <div className={styles.searchWrapper}>
-              <Icon name="search" size="xs" className={styles.searchIcon} />
-              <input 
-                type="text"
-                className={styles.searchInput}
-                placeholder="Search symbol..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-              />
-            </div>
+            <SearchInput
+              placeholder="Search symbol..."
+              value={searchQuery}
+              onChange={setSearchQuery}
+              ariaLabel="Search symbol"
+            />
             
             <select 
               className={styles.filterSelect}
@@ -1034,17 +912,17 @@ export function OrdersPage() {
               <option value="human">{_t.aiControl.sourceHumanOnly}</option>
             </select>
 
-            <div className={styles.timeFilters}>
-              {(['all', '1d', '7d', '30d'] as TimeFilter[]).map(tf => (
-                <button 
-                  key={tf}
-                  className={`${styles.timeFilter} ${timeFilter === tf ? styles.active : ''}`}
-                  onClick={() => setTimeFilter(tf)}
-                >
-                  {tf === 'all' ? 'All' : tf.toUpperCase()}
-                </button>
-              ))}
-            </div>
+            <SegmentedTabs
+              variant="capsule"
+              size="sm"
+              items={(['all', '1d', '7d', '30d'] as TimeFilter[]).map((tf) => ({
+                id: tf,
+                label: tf === 'all' ? 'All' : tf.toUpperCase(),
+              }))}
+              value={timeFilter}
+              onChange={setTimeFilter}
+              ariaLabel="Time filter"
+            />
           </div>
         )}
       </div>

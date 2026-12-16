@@ -74,11 +74,12 @@
   position: absolute;
   top: calc(100% + var(--space-1));
   right: 0;
-  width: 200px;
+  width: 244px;
   background: var(--card-bg);
   border: 1px solid var(--card-border);
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--shadow-lg);
+  backdrop-filter: blur(16px);
   z-index: var(--z-dropdown);
   overflow: hidden;
   animation: slideIn 0.2s ease-out;

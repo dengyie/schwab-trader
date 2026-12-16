@@ -3,10 +3,10 @@ import { useNavigate } from 'react-router-dom';
 import { useI18n } from '../i18n';
 import { Sparkline } from '../components/Chart';
 import { Icon, IconName } from '../components/Icon';
-import { SpotlightGlareCard } from '../components/awesome-ui/SpotlightGlareCard';
 import { EmptyState } from '../components/awesome-ui/EmptyState';
 import { AnimatedCounter } from '../components/awesome-ui/AnimatedCounter';
 import { StatusIndicator } from '../components/awesome-ui/StatusIndicator';
+import { SearchInput, SegmentedTabs, StatTile, SurfaceCard } from '../components/ui';
 import { currencySymbol, formatMoney, priceDecimalsFor, usdValue } from '../utils/money';
 import { marketCodeOfSymbol, useMarketsStore } from '../store/marketsStore';
 import { useWatchlistStore } from '../store/watchlistStore';
@@ -257,11 +257,7 @@ export function MarketsPage() {
       {/* Header Intelligence Dashboard */}
       <div className={styles.dashboard}>
         {/* Card 1: Market Sentiment */}
-        <SpotlightGlareCard
-          glareOpacity={0.14}
-          enableTilt={false}
-          className="!rounded-xl !bg-[var(--bg-secondary)] !border-[var(--border-subtle)] !text-[var(--text-primary)] !shadow-none"
-        >
+        <SurfaceCard glare padding="none">
         <div className={styles.statCard} style={{ border: 'none', background: 'transparent' }}>
           <div className={styles.statHeader}>
             <span className={styles.statLabel}>Market Sentiment</span>
@@ -296,36 +292,30 @@ export function MarketsPage() {
             </div>
           </div>
         </div>
-        </SpotlightGlareCard>
+        </SurfaceCard>
 
         {/* Card 2: 24h Trading Volume */}
-        <SpotlightGlareCard
-          glareOpacity={0.14}
-          enableTilt={false}
-          className="!rounded-xl !bg-[var(--bg-secondary)] !border-[var(--border-subtle)] !text-[var(--text-primary)] !shadow-none"
-        >
-        <div className={styles.statCard} style={{ border: 'none', background: 'transparent' }}>
-          <div className={styles.statHeader}>
-            <span className={styles.statLabel}>24h Trading Volume</span>
+        <StatTile
+          label="24h Trading Volume"
+          value={`$${formatVolume(stats.totalVol)}`}
+          subValue="Aggregate USD Volume"
+          icon="bar-chart-2"
+          tone="blue"
+          badge={
             <StatusIndicator
               status="online"
               label={`${stats.totalPairs} venues`}
               className="!py-0.5 !px-2 !text-[10px]"
             />
-          </div>
-          <span className={styles.statValue}>${formatVolume(stats.totalVol)}</span>
-          <div className={styles.volumeSubtext}>
-            <span>Aggregate USD Volume</span>
-          </div>
-        </div>
-        </SpotlightGlareCard>
+          }
+        />
 
         {/* Card 3: Top Performer */}
-        <SpotlightGlareCard
-          glareOpacity={0.16}
-          enableTilt={false}
+        <SurfaceCard
+          glare
+          variant="interactive"
+          padding="none"
           onClick={() => stats.topGainer && handleSelect(stats.topGainer.symbol)}
-          className={`!rounded-xl !bg-[var(--bg-secondary)] !border-[var(--border-subtle)] !text-[var(--text-primary)] !shadow-none ${styles.clickableCard}`}
         >
         <div className={styles.statCard} style={{ border: 'none', background: 'transparent' }}>
           <div className={styles.statHeader}>
@@ -357,14 +347,14 @@ export function MarketsPage() {
             <div className={styles.skeletonLarge} />
           )}
         </div>
-        </SpotlightGlareCard>
+        </SurfaceCard>
 
         {/* Card 4: Volume Leader */}
-        <SpotlightGlareCard
-          glareOpacity={0.16}
-          enableTilt={false}
+        <SurfaceCard
+          glare
+          variant="interactive"
+          padding="none"
           onClick={() => stats.volumeLeader && handleSelect(stats.volumeLeader.symbol)}
-          className={`!rounded-xl !bg-[var(--bg-secondary)] !border-[var(--border-subtle)] !text-[var(--text-primary)] !shadow-none ${styles.clickableCard}`}
         >
         <div className={styles.statCard} style={{ border: 'none', background: 'transparent' }}>
           <div className={styles.statHeader}>
@@ -390,80 +380,66 @@ export function MarketsPage() {
             <div className={styles.skeletonLarge} />
           )}
         </div>
-        </SpotlightGlareCard>
+        </SurfaceCard>
       </div>
 
       <div className={`card ${styles.mainCard}`}>
         <div className={styles.toolbar}>
-          <div className={styles.tabs}>
-            {[
+          <SegmentedTabs
+            variant="capsule"
+            size="sm"
+            items={[
               { id: 'ALL', label: 'All Markets' },
               { id: 'US', label: 'US' },
               { id: 'HK', label: 'HK' },
               { id: 'JP', label: 'JP' },
               { id: 'CN', label: 'A-share' },
               { id: 'CRYPTO', label: 'Crypto' },
-            ].map(tab => (
-              <button
-                key={tab.id}
-                className={`${styles.tab} ${marketScope === tab.id ? styles.activeTab : ''}`}
-                onClick={() => setMarketScope(tab.id)}
-              >
-                <span>{tab.label}</span>
-                <span className={styles.tabCount}>
-                  {tab.id === 'ALL' ? markets.length : markets.filter(m => m.ticker?.market === tab.id).length}
-                </span>
-              </button>
-            ))}
-          </div>
-          <div className={styles.tabs}>
-            {[
-              { id: 'All', label: 'All', icon: null, count: stats.totalPairs },
-              { id: 'Favorites', label: 'Favorites', icon: 'star', count: favorites.length },
-              { id: 'Gainers', label: 'Gainers', icon: 'trending-up', count: stats.up },
-              { id: 'Losers', label: 'Losers', icon: 'trending-down', count: stats.down },
-              { id: 'High Volume', label: 'Top Volume', icon: 'bar-chart-3', count: stats.highVolCount },
-              { id: 'Volatile', label: 'Volatile', icon: 'activity' as IconName, count: stats.volatileCount },
-            ].map(tab => (
-              <button 
-                key={tab.id}
-                className={`${styles.tab} ${category === tab.id ? styles.activeTab : ''} ${
-                  tab.id === 'Gainers' ? styles.tabGainer : 
-                  tab.id === 'Losers' ? styles.tabLoser : ''
-                }`}
-                onClick={() => setCategory(tab.id)}
-              >
-                {tab.icon && <Icon name={tab.icon as IconName} size="xs" />}
-                <span>{tab.label}</span>
-                <span className={styles.tabCount}>{tab.count}</span>
-              </button>
-            ))}
-          </div>
-          <div className={styles.searchWrapper}>
-            <Icon name="search" size="sm" className={styles.searchIcon} />
-            <input 
-              className={styles.search}
-              placeholder="Filter assets..."
-              value={searchTerm}
-              onChange={e => setSearchTerm(e.target.value)}
-            />
-          </div>
-          <div className={styles.viewToggle}>
-            <button 
-              className={`${styles.toggleBtn} ${viewMode === 'table' ? styles.activeMode : ''}`} 
-              onClick={() => setViewMode('table')}
-              title="Table View"
-            >
-              <Icon name="layout-list" size="sm" />
-            </button>
-            <button 
-              className={`${styles.toggleBtn} ${viewMode === 'grid' ? styles.activeMode : ''}`} 
-              onClick={() => setViewMode('grid')}
-              title="Grid View"
-            >
-              <Icon name="layout-grid" size="sm" />
-            </button>
-          </div>
+            ].map((tab) => ({
+              id: tab.id,
+              label: tab.label,
+              badge:
+                tab.id === 'ALL'
+                  ? markets.length
+                  : markets.filter((m) => m.ticker?.market === tab.id).length,
+            }))}
+            value={marketScope}
+            onChange={setMarketScope}
+            ariaLabel="Market scope"
+          />
+          <SegmentedTabs
+            variant="pills"
+            size="sm"
+            items={[
+              { id: 'All', label: 'All', badge: stats.totalPairs },
+              { id: 'Favorites', label: 'Favorites', icon: 'star' as IconName, badge: favorites.length },
+              { id: 'Gainers', label: 'Gainers', icon: 'trending-up' as IconName, badge: stats.up, tone: 'success' as const },
+              { id: 'Losers', label: 'Losers', icon: 'trending-down' as IconName, badge: stats.down, tone: 'danger' as const },
+              { id: 'High Volume', label: 'Top Volume', icon: 'bar-chart-3' as IconName, badge: stats.highVolCount },
+              { id: 'Volatile', label: 'Volatile', icon: 'activity' as IconName, badge: stats.volatileCount },
+            ]}
+            value={category}
+            onChange={setCategory}
+            ariaLabel="Category filter"
+          />
+          <SearchInput
+            size="md"
+            placeholder="Filter assets..."
+            value={searchTerm}
+            onChange={setSearchTerm}
+            ariaLabel="Filter assets"
+          />
+          <SegmentedTabs
+            variant="capsule"
+            size="sm"
+            items={[
+              { id: 'table' as const, label: 'Table', icon: 'layout-list' as IconName },
+              { id: 'grid' as const, label: 'Grid', icon: 'layout-grid' as IconName },
+            ]}
+            value={viewMode}
+            onChange={setViewMode}
+            ariaLabel="View mode"
+          />
         </div>
 
         <div className={styles.tableArea}>
@@ -560,11 +536,12 @@ export function MarketsPage() {
           ) : (
             <div className={styles.grid}>
               {filteredMarkets.map(m => (
-                <SpotlightGlareCard
+                <SurfaceCard
                   key={m.symbol}
-                  glareOpacity={0.14}
-                  enableTilt={false}
-                  className={`${styles.card} !bg-[var(--bg-secondary)] !border-[var(--border-subtle)] !text-[var(--text-primary)] !shadow-none`}
+                  glare
+                  variant="interactive"
+                  padding="none"
+                  className={styles.card}
                   onClick={() => handleSelect(m.symbol)}
                 >
                   <div className={styles.cardTop}>
@@ -601,7 +578,7 @@ export function MarketsPage() {
                     </span>
                     <button className={styles.miniTradeBtn}>Trade</button>
                   </div>
-                </SpotlightGlareCard>
+                </SurfaceCard>
               ))}
             </div>
           )}

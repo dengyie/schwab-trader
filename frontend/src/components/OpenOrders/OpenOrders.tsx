@@ -4,6 +4,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useTradingStore } from '../../store/tradingStore';
 import { useI18n } from '../../i18n';
 import { toast } from '../Toast';
+import { AiSourceTag } from '../ui';
 import type { PaperOrder } from '../../types/trading';
 import styles from './OpenOrders.module.css';
 
@@ -58,20 +59,7 @@ function OrderRow({ order }: { order: PaperOrder }) {
       <td>
         <span className={styles.symbol}>{order.symbol.replace(/-(USD|USDT|USDC)$/i, '').replace('/USD', '').replace('USDT', '')}</span>
         {order.source === 'ai' && (
-          <span
-            title={order.aiReason || 'AI Agent'}
-            style={{
-              marginLeft: 4,
-              padding: '1px 4px',
-              borderRadius: 4,
-              fontSize: 9,
-              fontWeight: 700,
-              background: 'rgba(139, 92, 246, 0.16)',
-              color: '#8b5cf6',
-            }}
-          >
-            AI
-          </span>
+          <AiSourceTag reason={order.aiReason || 'AI Agent'} className="ml-1" />
         )}
       </td>
       <td className={styles.numericCell}>

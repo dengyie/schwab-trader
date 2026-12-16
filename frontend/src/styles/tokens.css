@@ -80,6 +80,8 @@
   --color-bg-primary: #FAFBFC;
   --color-bg-secondary: #FFFFFF;
   --color-bg-tertiary: #F3F4F6;
+  --color-bg-hover: #EBEEF2;
+  --color-bg-active: #E2E6EC;
   /* Semantic Background Aliases */
   --bg-primary: var(--color-bg-primary);
   --bg-secondary: var(--color-bg-secondary);
@@ -92,6 +94,7 @@
   --surface-subtle: var(--color-bg-tertiary);
   --surface-hover: var(--color-bg-hover);
   --surface-active: var(--color-bg-active);
+  --surface-glass: rgba(255, 255, 255, 0.84);
 
   /* Text */
   --color-text-primary: #1A1D21;
@@ -114,6 +117,7 @@
 
   /* Semantic Border Aliases */
   --border: var(--color-border-primary);
+  --border-default: var(--color-border-primary);
   --border-primary: var(--color-border-primary);
   --border-secondary: var(--color-border-secondary);
   --border-subtle: var(--color-border-secondary);
@@ -181,6 +185,13 @@
   --card-bg: var(--color-bg-secondary);
   --card-border: var(--color-border-secondary);
   --card-shadow: var(--shadow-xs);
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 12px rgba(15, 23, 42, 0.03);
+  --shadow-card-hover: 0 4px 10px rgba(15, 23, 42, 0.07), 0 10px 24px rgba(15, 23, 42, 0.05);
+
+  /* AI Control Accent */
+  --ai-accent: #7C3AED;
+  --ai-accent-bg: rgba(124, 58, 237, 0.1);
+  --ai-accent-border: rgba(124, 58, 237, 0.28);
 
   /* Semi-transparent backgrounds for overlays */
   --bg-secondary-90: rgba(255, 255, 255, 0.9);
@@ -207,6 +218,7 @@
   --surface-subtle: var(--color-bg-tertiary);
   --surface-hover: var(--color-bg-hover);
   --surface-active: var(--color-bg-active);
+  --surface-glass: rgba(22, 27, 34, 0.82);
 
   /* Text - 稍微降低对比度，减少视觉疲劳 */
   --color-text-primary: #E6EDF3;
@@ -229,6 +241,7 @@
 
   /* Semantic Border Aliases */
   --border: var(--color-border-primary);
+  --border-default: var(--color-border-primary);
   --border-primary: var(--color-border-primary);
   --border-secondary: var(--color-border-secondary);
   --border-subtle: var(--color-border-secondary);
@@ -296,6 +309,13 @@
   --card-bg: var(--color-bg-secondary);
   --card-border: var(--color-border-secondary);
   --card-shadow: var(--shadow-xs);
+  --shadow-card: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 4px 16px rgba(0, 0, 0, 0.22);
+  --shadow-card-hover: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 10px 28px rgba(0, 0, 0, 0.36);
+
+  /* AI Control Accent */
+  --ai-accent: #A78BFA;
+  --ai-accent-bg: rgba(139, 92, 246, 0.16);
+  --ai-accent-border: rgba(139, 92, 246, 0.34);
 
   /* Semi-transparent backgrounds for overlays */
   --bg-secondary-90: rgba(22, 27, 34, 0.9);

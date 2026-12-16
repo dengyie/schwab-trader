@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ApiError } from '../../services/apiClient';
 import { EmptyState } from '../awesome-ui/EmptyState';
 import { ToolApprovalCard, type ToolApprovalStatus } from '../awesome-ui/ToolApprovalCard';
+import { MarketBadge, SegmentedTabs, StatusPill, SurfaceCard } from '../ui';
 import { useI18n } from '../../i18n';
 import { useAiControlStore } from '../../store/aiControlStore';
 import type { AiProposal } from '../../types/ai';
@@ -87,32 +88,27 @@ export function ProposalApprovalQueue() {
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className={styles.pillGroup}>
-          <button
-            type="button"
-            onClick={() => setProposalFilter('PENDING')}
-            className={`${styles.pillToggle} ${proposalFilter === 'PENDING' ? styles.pillToggleActive : ''}`}
-          >
-            {t.aiControl.pendingOnly}
-          </button>
-          <button
-            type="button"
-            onClick={() => setProposalFilter('ALL')}
-            className={`${styles.pillToggle} ${proposalFilter === 'ALL' ? styles.pillToggleActive : ''}`}
-          >
-            {t.aiControl.allProposals}
-          </button>
-        </div>
+        <SegmentedTabs
+          variant="capsule"
+          size="sm"
+          items={[
+            { id: 'PENDING' as const, label: t.aiControl.pendingOnly },
+            { id: 'ALL' as const, label: t.aiControl.allProposals },
+          ]}
+          value={proposalFilter}
+          onChange={setProposalFilter}
+          ariaLabel={t.aiControl.tabs.proposals}
+        />
       </div>
 
       {proposals.length === 0 ? (
-        <div className={styles.panelCard}>
+        <SurfaceCard padding="md">
           <EmptyState
             icon="sparkles"
             title={t.aiControl.noProposals}
             description={t.aiControl.noProposalsDesc}
           />
-        </div>
+        </SurfaceCard>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
           {proposals.map((prop) => {
@@ -129,35 +125,36 @@ export function ProposalApprovalQueue() {
                 : null;
 
             return (
-              <div key={prop.proposal_id} className={styles.proposalCard}>
+              <SurfaceCard
+                key={prop.proposal_id}
+                glare
+                variant={prop.status === 'PENDING' ? 'accent' : 'default'}
+                padding="md"
+                className="flex flex-col gap-3"
+              >
                 <div className={styles.metaRow}>
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold text-sm text-[var(--text-primary)]">
                       {prop.symbol}
                     </span>
-                    <span className={`${styles.badge} ${styles.badgeInfo}`}>{prop.market}</span>
-                    <span
-                      className={`${styles.badge} ${
-                        side.toUpperCase() === 'BUY' ? styles.badgeSuccess : styles.badgeDanger
-                      }`}
-                    >
+                    <MarketBadge market={prop.market} />
+                    <StatusPill tone={side.toUpperCase() === 'BUY' ? 'success' : 'danger'}>
                       {side.toUpperCase()} {orderType}
-                    </span>
-                    <span className={`${styles.badge} ${styles.badgeNeutral}`}>
-                      {prop.key_name}
-                    </span>
+                    </StatusPill>
+                    <StatusPill tone="ai">{prop.key_name}</StatusPill>
                   </div>
-                  <span
-                    className={`${styles.badge} ${
+                  <StatusPill
+                    tone={
                       prop.status === 'PENDING'
-                        ? styles.badgeWarning
+                        ? 'warning'
                         : prop.status === 'EXECUTED'
-                          ? styles.badgeSuccess
-                          : styles.badgeDanger
-                    }`}
+                          ? 'success'
+                          : 'danger'
+                    }
+                    dot
                   >
                     {prop.status}
-                  </span>
+                  </StatusPill>
                 </div>
 
                 <div className="grid grid-cols-3 gap-2 text-xs">
@@ -262,7 +259,7 @@ export function ProposalApprovalQueue() {
                     void handleReject(prop.proposal_id);
                   }}
                 />
-              </div>
+              </SurfaceCard>
             );
           })}
         </div>

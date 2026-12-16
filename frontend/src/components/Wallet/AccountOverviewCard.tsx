@@ -6,7 +6,7 @@ import { useWatchlistStore, selectSymbols } from '../../store/watchlistStore';
 import { usdValue } from '../../utils/money';
 import { useI18n } from '../../i18n';
 import { Icon } from '../Icon';
-import { SpotlightGlareCard } from '../awesome-ui/SpotlightGlareCard';
+import { SurfaceCard } from '../ui';
 import { StatusIndicator, type StatusType } from '../awesome-ui/StatusIndicator';
 import Decimal from 'decimal.js';
 import styles from './AccountOverviewCard.module.css';
@@ -123,11 +123,7 @@ export function AccountOverviewCard() {
   }
 
   return (
-    <SpotlightGlareCard
-      glareOpacity={0.14}
-      enableTilt={false}
-      className="!rounded-xl !bg-[var(--bg-secondary)] !border-[var(--border-subtle)] !text-[var(--text-primary)] !shadow-none"
-    >
+    <SurfaceCard glare padding="none">
     <div className={styles.container} style={{ border: 'none', background: 'transparent' }}>
       <div className="card-header">
         <Icon name="briefcase" size="sm" />
@@ -216,7 +212,7 @@ export function AccountOverviewCard() {
         </div>
       </div>
     </div>
-    </SpotlightGlareCard>
+    </SurfaceCard>
   );
 }
 

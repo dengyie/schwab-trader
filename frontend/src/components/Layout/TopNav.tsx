@@ -56,21 +56,7 @@ export function TopNav() {
           <span className="inline-flex items-center gap-1.5">
             {t.nav?.aiControl || 'AI Control'}
             {(isKill || pendingCount > 0) && (
-              <span
-                style={{
-                  minWidth: 16,
-                  height: 16,
-                  padding: '0 4px',
-                  borderRadius: 9999,
-                  background: isKill ? '#dc2626' : '#f59e0b',
-                  color: '#fff',
-                  fontSize: 10,
-                  fontWeight: 700,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}
-              >
+              <span className={`${styles.aiBadge} ${isKill ? styles.aiBadgeKill : styles.aiBadgePending}`}>
                 {isKill ? '!' : pendingCount}
               </span>
             )}

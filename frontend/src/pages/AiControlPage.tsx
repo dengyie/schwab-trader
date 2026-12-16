@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { UiIcon } from '../components/awesome-ui/UiIcon';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import {
   AgentKeysManager,
@@ -8,6 +7,7 @@ import {
   GlobalPolicyAndMcpPanel,
   ProposalApprovalQueue,
 } from '../components/AiControl';
+import { PageHeader, SegmentedTabs } from '../components/ui';
 import { useI18n } from '../i18n';
 import { useAiControlStore } from '../store/aiControlStore';
 import controlStyles from '../components/AiControl/AiControl.module.css';
@@ -33,26 +33,16 @@ export function AiControlPage() {
   return (
     <div className={styles.container}>
       <div className={styles.inner}>
-        <header className={styles.header}>
-          <div className={styles.titleWrap}>
-            <h1 className={styles.title}>
-              <UiIcon name="cpu" size={22} />
-              {t.aiControl.title}
-            </h1>
-            <p className={styles.subtitle}>{t.aiControl.subtitle}</p>
-          </div>
-          <button
-            type="button"
-            disabled={isLoading}
-            onClick={() => {
-              void fetchAll();
-            }}
-            className={controlStyles.btnSecondary}
-          >
-            <UiIcon name="refresh" size={14} className={isLoading ? 'animate-spin' : ''} />
-            {t.aiControl.refresh}
-          </button>
-        </header>
+        <PageHeader
+          uiIcon="cpu"
+          title={t.aiControl.title}
+          subtitle={t.aiControl.subtitle}
+          onRefresh={() => {
+            void fetchAll();
+          }}
+          refreshing={isLoading}
+          refreshLabel={t.aiControl.refresh}
+        />
 
         {error && (
           <div className={controlStyles.driftAlert} role="alert">
@@ -69,49 +59,24 @@ export function AiControlPage() {
 
         <AiSafetyBanner />
 
-        <nav className={styles.tabs} role="tablist">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'proposals'}
-            onClick={() => setActiveTab('proposals')}
-            className={`${styles.tabBtn} ${activeTab === 'proposals' ? styles.tabBtnActive : ''}`}
-          >
-            <UiIcon name="check-circle" size={14} />
-            {t.aiControl.tabs.proposals}
-            {pendingCount > 0 && <span className={styles.tabCount}>{pendingCount}</span>}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'keys'}
-            onClick={() => setActiveTab('keys')}
-            className={`${styles.tabBtn} ${activeTab === 'keys' ? styles.tabBtnActive : ''}`}
-          >
-            <UiIcon name="lock" size={14} />
-            {t.aiControl.tabs.keys}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'audit'}
-            onClick={() => setActiveTab('audit')}
-            className={`${styles.tabBtn} ${activeTab === 'audit' ? styles.tabBtnActive : ''}`}
-          >
-            <UiIcon name="clock" size={14} />
-            {t.aiControl.tabs.audit}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'policy'}
-            onClick={() => setActiveTab('policy')}
-            className={`${styles.tabBtn} ${activeTab === 'policy' ? styles.tabBtnActive : ''}`}
-          >
-            <UiIcon name="sliders" size={14} />
-            {t.aiControl.tabs.policy}
-          </button>
-        </nav>
+        <SegmentedTabs
+          variant="underline"
+          size="md"
+          items={[
+            {
+              id: 'proposals' as ControlTab,
+              label: t.aiControl.tabs.proposals,
+              uiIcon: 'check-circle',
+              badge: pendingCount > 0 ? pendingCount : undefined,
+            },
+            { id: 'keys' as ControlTab, label: t.aiControl.tabs.keys, uiIcon: 'lock' },
+            { id: 'audit' as ControlTab, label: t.aiControl.tabs.audit, uiIcon: 'clock' },
+            { id: 'policy' as ControlTab, label: t.aiControl.tabs.policy, uiIcon: 'sliders' },
+          ]}
+          value={activeTab}
+          onChange={setActiveTab}
+          ariaLabel={t.aiControl.title}
+        />
 
         <ErrorBoundary name={`AiControl-${activeTab}`}>
           {activeTab === 'proposals' && <ProposalApprovalQueue />}

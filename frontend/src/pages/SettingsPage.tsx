@@ -5,8 +5,9 @@ import { Icon } from '../components/Icon';
 import { EmptyState } from '../components/awesome-ui/EmptyState';
 import { StatusIndicator } from '../components/awesome-ui/StatusIndicator';
 import { AvatarUpload } from '../components/AvatarUpload';
+import { ThemeToggle } from '../components/ThemeToggle/ThemeToggle';
+import { SegmentedTabs, SurfaceCard } from '../components/ui';
 import { useIsMobile } from '../hooks/useMediaQuery';
-import { applyThemePreference } from '../utils/theme';
 import { MobileAccountPage } from './mobile';
 import styles from './SettingsPage.module.css';
 
@@ -32,7 +33,6 @@ export function SettingsPage() {
   const [tokenSuccess, setTokenSuccess] = useState(false);
   
   // Preferences state
-  const [currentTheme, setCurrentTheme] = useState<'light' | 'dark' | 'system'>(preferences.theme);
   const [quoteAsset, setQuoteAsset] = useState<'USD' | 'BTC'>(preferences.quoteAsset);
 
   useEffect(() => {
@@ -44,7 +44,6 @@ export function SettingsPage() {
   }, [user]);
 
   useEffect(() => {
-    setCurrentTheme(preferences.theme);
     setQuoteAsset(preferences.quoteAsset);
   }, [preferences]);
 
@@ -77,12 +76,6 @@ export function SettingsPage() {
     } else {
       setTokenError(t.auth?.invalidToken || 'Invalid token. Check the server ADMIN_TOKEN.');
     }
-  };
-
-  const handleThemeChange = (theme: 'light' | 'dark' | 'system') => {
-    setCurrentTheme(theme);
-    updatePreferences({ theme });
-    applyThemePreference(theme, true);
   };
 
   const handleLanguageChange = (lang: 'zh-CN' | 'en-US') => {
@@ -330,70 +323,45 @@ export function SettingsPage() {
               </p>
             </div>
 
-            <div className={styles.card}>
+            <SurfaceCard padding="lg" className="mb-5">
               <h4 className={styles.cardTitle}>{t.settings?.display?.theme || 'Theme'}</h4>
-              <div className={styles.optionGroup}>
-                <button
-                  className={`${styles.optionBtn} ${currentTheme === 'light' ? styles.selected : ''}`}
-                  onClick={() => handleThemeChange('light')}
-                >
-                  <Icon name="sun" size="sm" />
-                  <span>{t.settings?.display?.light || 'Light'}</span>
-                </button>
-                <button
-                  className={`${styles.optionBtn} ${currentTheme === 'dark' ? styles.selected : ''}`}
-                  onClick={() => handleThemeChange('dark')}
-                >
-                  <Icon name="moon" size="sm" />
-                  <span>{t.settings?.display?.dark || 'Dark'}</span>
-                </button>
-                <button
-                  className={`${styles.optionBtn} ${currentTheme === 'system' ? styles.selected : ''}`}
-                  onClick={() => handleThemeChange('system')}
-                >
-                  <Icon name="monitor" size="sm" />
-                  <span>{t.settings?.display?.system || 'System'}</span>
-                </button>
-              </div>
-            </div>
+              <ThemeToggle
+                variant="segmented"
+                onPreferenceChange={(theme) => updatePreferences({ theme })}
+              />
+            </SurfaceCard>
 
-            <div className={styles.card}>
+            <SurfaceCard padding="lg" className="mb-5">
               <h4 className={styles.cardTitle}>{t.settings?.display?.language || 'Language'}</h4>
-              <div className={styles.optionGroup}>
-                <button
-                  className={`${styles.optionBtn} ${locale === 'zh-CN' ? styles.selected : ''}`}
-                  onClick={() => handleLanguageChange('zh-CN')}
-                >
-                  <span>{t.language?.zh || '中文'}</span>
-                </button>
-                <button
-                  className={`${styles.optionBtn} ${locale === 'en-US' ? styles.selected : ''}`}
-                  onClick={() => handleLanguageChange('en-US')}
-                >
-                  <span>{t.language?.en || 'English'}</span>
-                </button>
-              </div>
-            </div>
+              <SegmentedTabs
+                variant="capsule"
+                size="md"
+                items={[
+                  { id: 'zh-CN', label: t.language?.zh || '中文' },
+                  { id: 'en-US', label: t.language?.en || 'English' },
+                ]}
+                value={locale}
+                onChange={handleLanguageChange}
+                ariaLabel={t.settings?.display?.language || 'Language'}
+              />
+            </SurfaceCard>
 
-            <div className={styles.card}>
+            <SurfaceCard padding="lg">
               <h4 className={styles.cardTitle}>
                 {locale === 'zh-CN' ? '默认报价币种' : 'Default Quote Asset'}
               </h4>
-              <div className={styles.optionGroup}>
-                <button
-                  className={`${styles.optionBtn} ${quoteAsset === 'USD' ? styles.selected : ''}`}
-                  onClick={() => handleQuoteAssetChange('USD')}
-                >
-                  <span>USD</span>
-                </button>
-                <button
-                  className={`${styles.optionBtn} ${quoteAsset === 'BTC' ? styles.selected : ''}`}
-                  onClick={() => handleQuoteAssetChange('BTC')}
-                >
-                  <span>BTC</span>
-                </button>
-              </div>
-            </div>
+              <SegmentedTabs
+                variant="capsule"
+                size="md"
+                items={[
+                  { id: 'USD', label: 'USD' },
+                  { id: 'BTC', label: 'BTC' },
+                ]}
+                value={quoteAsset}
+                onChange={handleQuoteAssetChange}
+                ariaLabel={locale === 'zh-CN' ? '默认报价币种' : 'Default Quote Asset'}
+              />
+            </SurfaceCard>
           </div>
         )}
       </div>

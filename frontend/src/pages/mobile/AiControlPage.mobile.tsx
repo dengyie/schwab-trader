@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { UiIcon } from '../../components/awesome-ui/UiIcon';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
 import {
   AgentKeysManager,
@@ -8,6 +7,7 @@ import {
   GlobalPolicyAndMcpPanel,
   ProposalApprovalQueue,
 } from '../../components/AiControl';
+import { PageHeader, SegmentedTabs } from '../../components/ui';
 import controlStyles from '../../components/AiControl/AiControl.module.css';
 import { useI18n } from '../../i18n';
 import { useAiControlStore } from '../../store/aiControlStore';
@@ -32,23 +32,15 @@ export function AiControlPageMobile() {
 
   return (
     <div className={styles.container}>
-      <header className={styles.header}>
-        <h1 className={styles.title}>
-          <UiIcon name="cpu" size={18} />
-          {t.aiControl.title}
-        </h1>
-        <button
-          type="button"
-          disabled={isLoading}
-          onClick={() => {
-            void fetchAll();
-          }}
-          className={controlStyles.btnSecondary}
-        >
-          <UiIcon name="refresh" size={13} className={isLoading ? 'animate-spin' : ''} />
-          {t.aiControl.refresh}
-        </button>
-      </header>
+      <PageHeader
+        uiIcon="cpu"
+        title={t.aiControl.title}
+        onRefresh={() => {
+          void fetchAll();
+        }}
+        refreshing={isLoading}
+        refreshLabel={t.aiControl.refresh}
+      />
 
       {error && (
         <div className={controlStyles.driftAlert} role="alert">
@@ -65,45 +57,24 @@ export function AiControlPageMobile() {
 
       <AiSafetyBanner />
 
-      <div className={styles.tabScroller} role="tablist">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'proposals'}
-          onClick={() => setActiveTab('proposals')}
-          className={`${styles.tabPill} ${activeTab === 'proposals' ? styles.tabPillActive : ''}`}
-        >
-          {t.aiControl.tabs.proposals}
-          {pendingCount > 0 && <span className={styles.tabCount}>{pendingCount}</span>}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'keys'}
-          onClick={() => setActiveTab('keys')}
-          className={`${styles.tabPill} ${activeTab === 'keys' ? styles.tabPillActive : ''}`}
-        >
-          {t.aiControl.tabs.keys}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'audit'}
-          onClick={() => setActiveTab('audit')}
-          className={`${styles.tabPill} ${activeTab === 'audit' ? styles.tabPillActive : ''}`}
-        >
-          {t.aiControl.tabs.audit}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'policy'}
-          onClick={() => setActiveTab('policy')}
-          className={`${styles.tabPill} ${activeTab === 'policy' ? styles.tabPillActive : ''}`}
-        >
-          {t.aiControl.tabs.policy}
-        </button>
-      </div>
+      <SegmentedTabs
+        variant="pills"
+        size="sm"
+        scrollable
+        items={[
+          {
+            id: 'proposals' as ControlTab,
+            label: t.aiControl.tabs.proposals,
+            badge: pendingCount > 0 ? pendingCount : undefined,
+          },
+          { id: 'keys' as ControlTab, label: t.aiControl.tabs.keys },
+          { id: 'audit' as ControlTab, label: t.aiControl.tabs.audit },
+          { id: 'policy' as ControlTab, label: t.aiControl.tabs.policy },
+        ]}
+        value={activeTab}
+        onChange={setActiveTab}
+        ariaLabel={t.aiControl.title}
+      />
 
       <ErrorBoundary name={`AiControlMobile-${activeTab}`}>
         {activeTab === 'proposals' && <ProposalApprovalQueue />}
