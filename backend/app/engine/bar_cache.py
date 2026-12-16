@@ -111,11 +111,13 @@ class BarCache:
         directory: Optional[str] = None,
         max_entries: int = 300,
         ttl_for: Optional[Callable[[str], float]] = None,
+        format_version: int = DISK_FORMAT_VERSION,
     ):
         self.bars: Dict[str, Dict[str, List[Bar]]] = {}
         self.fetched_at: Dict[str, Dict[str, float]] = {}
         self.max_entries = max_entries
         self._ttl_for = ttl_for or (lambda _tf: 60.0)
+        self._format_version = int(format_version)
         self._order: "OrderedDict[str, None]" = OrderedDict()
         self._hist_order: "OrderedDict[str, None]" = OrderedDict()
         self._lock = threading.RLock()
@@ -348,7 +350,7 @@ class BarCache:
             # Format marker: see DISK_FORMAT_VERSION. Readers ignore files
             # written under an older contract instead of serving their stale
             # window shape after a deploy.
-            "v": DISK_FORMAT_VERSION,
+            "v": self._format_version,
             "symbol": symbol,
             "timeframe": timeframe,
             "fetched_at": ts,
@@ -399,10 +401,10 @@ class BarCache:
             # not a cache hit — ignore it so the first read re-fetches under
             # the current semantics. Set aside like a corrupt file so it is
             # not re-read on every request.
-            if int(payload.get("v", 1)) != DISK_FORMAT_VERSION:
+            if int(payload.get("v", 1)) != self._format_version:
                 logger.info(
                     "Bar cache file %s is format v%s (current v%s); ignored",
-                    path, payload.get("v", 1), DISK_FORMAT_VERSION,
+                    path, payload.get("v", 1), self._format_version,
                 )
                 try:
                     path.replace(path.with_suffix(".oldformat"))

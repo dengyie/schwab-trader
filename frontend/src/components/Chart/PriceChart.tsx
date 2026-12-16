@@ -12,7 +12,12 @@ import { useTradingStore } from '../../store/tradingStore';
 import { useIsMobile } from '../../hooks/useMediaQuery';
 import { useI18n } from '../../i18n';
 import { Icon } from '../Icon';
-import { prependOlderSegment, keepHistoryAheadOfWindow } from '../../services/klineMerge';
+import {
+  prependOlderSegment,
+  keepHistoryAheadOfWindow,
+  computeFitMinBarSpacing,
+  isSameMonthlyCandle,
+} from '../../services/klineMerge';
 import { priceDecimalsFor, formatPriceByDecimals } from '../../utils/money';
 import styles from './PriceChart.module.css';
 
@@ -98,11 +103,13 @@ function tfForHistory(range: TimeRange): string {
 // （max-age=86400）双重缓存，缓存键是完整 URL。缓存语义出过事故时（假边界
 // 时代把空 200 钉了 7 天，2026-11-14）把这里 +1 即可整体作废所有旧条目——
 // 边缘 purge 清不了浏览器本地缓存，换键是唯一零手动操作的逃生门。
-const SEGMENT_URL_CACHE_KEY_VERSION = 2;
+const SEGMENT_URL_CACHE_KEY_VERSION = 3;
 
 // SWR 标的缓存单条上限（根数）：窗口快照远小于补载后的完整序列，全量驻留
-// 50 个标的 ≈ 数百 MB。只存窗口尾，恢复时的合并规则见 fetchKlines。
+// 50 个标的 ≈ 数百 MB。只存窗口尾，恢复时的合并规则见 fetchKlines；
+// 日/周/月等无分页全量序列单独保留更宽上限，防止切换标的时裁掉 10–16 年早期日K。
 const MAX_CACHED_BARS = 4000;
+const MAX_COARSE_CACHED_BARS = 12000;
 
 function calculateMA(data: KlineData[], period: number) {
   const result = [];
@@ -184,10 +191,14 @@ export function PriceChart() {
   selectedSymbolRef.current = selectedSymbol;
   // 收盘降频依据：/markets payload 每市场自带 clock（Watchlist 轮询同一依据）。
   const markets = useMarketsStore((s) => s.markets);
+  const selectedMarketCode = useMemo(
+    () => marketCodeOfSymbol(selectedSymbol || '', markets),
+    [markets, selectedSymbol]
+  );
   const marketOpen = useMemo(() => {
-    const def = markets.find((m) => m.code === marketCodeOfSymbol(selectedSymbol || '', markets));
+    const def = markets.find((m) => m.code === selectedMarketCode);
     return def?.clock?.is_open !== false; // 时钟缺失保守按开盘（多轮询好过漏更新）
-  }, [markets, selectedSymbol]);
+  }, [markets, selectedMarketCode]);
   const triggers = useAutomationStore((state) => state.triggers);
   // useShallow: the filter builds a new array each store set — without it
   // every unrelated order update re-renders the chart subtree.
@@ -317,9 +328,11 @@ export function PriceChart() {
       // SWR 缓存只存窗口尾（窗口 + 少量余量）：prefill 后的序列可达 166k 根，
       // 全量驻留 × 50 个标的 ≈ 数百 MB（2026-11-14 review 实测风险）。被裁掉
       // 的历史由两层兜底：同序列恢复时 keepHistoryAheadOfWindow 从 klinesRef
-      // 取回完整历史；跨标的/刷新后由 segmentsCacheRef 的段缓存重建。
-      const dataForCache = finalData.length > MAX_CACHED_BARS
-        ? finalData.slice(-MAX_CACHED_BARS)
+      // 取回完整历史；跨标的/刷新后由 segmentsCacheRef 的段缓存重建；
+      // 无分页的 1d/1wk/1mo 直接保留 up to 12000 根完整序列。
+      const cacheCap = HISTORY_CAPABLE[tf] ? MAX_CACHED_BARS : MAX_COARSE_CACHED_BARS;
+      const dataForCache = finalData.length > cacheCap
+        ? finalData.slice(-cacheCap)
         : finalData;
       klinesCacheRef.current.set(cacheKey, { data: dataForCache, timestamp: now, etag });
 
@@ -485,7 +498,11 @@ export function PriceChart() {
   const PREFILL_PAGE_BUDGETS: Record<string, number> = {
     '5m': 120, '15m': 120, '1h': 20, '4h': 20,
   };
-  const prefillBudget = PREFILL_PAGE_BUDGETS[tfForHistory(timeRange)] ?? 0;
+  const currentHistoryTf = tfForHistory(timeRange);
+  const prefillBudget =
+    selectedMarketCode === 'CRYPTO' && currentHistoryTf === '4h'
+      ? 80
+      : (PREFILL_PAGE_BUDGETS[currentHistoryTf] ?? 0);
   // prefill 批量刷帧：prefill 循环内 defer 开关打开，mergeOlderSegment 只
   // 更新 klinesRef（序列真相源），每 PREFILL_FLUSH_EVERY 页才 setKlines 一次——
   // 每页一次全量 setData（166k 根 × ~110 页 ≈ 900 万根推给图表）是 prefill
@@ -667,8 +684,8 @@ export function PriceChart() {
           secondsVisible: false,
           borderColor: CHART_COLORS.border,
           rightOffset: 12,
-          // library 默认 0.5：fit 全跨度 15m 序列（~0.72px/根）不被下限挡住。
-          minBarSpacing: 0.5,
+          // 允许缩放下探至 0.05px/根，使 10–16+ 年日K (~6000 根) 可在单屏全览。
+          minBarSpacing: 0.05,
           fixLeftEdge: false,
           fixRightEdge: false,
         },
@@ -828,6 +845,18 @@ export function PriceChart() {
     };
   }, [formatTime]);
 
+  // fitContent 在数据根数超过容器宽度时会被 minBarSpacing 钳制：
+  // 10–16+ 年加密日K 可达 ~6000 根，若钉死 0.5 在 900px 视口内只能显示 ~1800 根（~5 年）。
+  // 按容器宽度与当前根数动态计算放行下限（不低于 0.05），保证 fitContent() 一屏看全史。
+  const fitFullSpan = useCallback(() => {
+    const ts = mainChartApiRef.current?.timeScale();
+    if (!ts) return;
+    const width = mainChartRef.current?.clientWidth || 800;
+    const dynamicMin = computeFitMinBarSpacing(width, klinesRef.current.length, 12);
+    ts.applyOptions({ minBarSpacing: dynamicMin });
+    ts.fitContent();
+  }, []);
+
   // 切换图表类型 (仅在 chartType 或 chartReady 变化时触发，不依赖 klines，消除频繁重建)
   useEffect(() => {
     const chart = mainChartApiRef.current;
@@ -844,9 +873,6 @@ export function PriceChart() {
     try {
       const lastClose = klines[klines.length - 1]?.close;
       const prec = priceDecimalsFor(lastClose);
-      mainSeriesRef.current.applyOptions({
-        priceFormat: { type: 'price', precision: prec, minMove: Number((10 ** -prec).toFixed(prec)) },
-      });
       if (chartType === 'line') {
         mainSeriesRef.current = chart.addSeries(LineSeries, {
           color: CHART_COLORS.accent,
@@ -867,13 +893,16 @@ export function PriceChart() {
           lastValueVisible: true,
         });
       }
+      mainSeriesRef.current.applyOptions({
+        priceFormat: { type: 'price', precision: prec, minMove: Number((10 ** -prec).toFixed(prec)) },
+      });
 
       // 立即填充已有数据，并平滑保留用户的缩放视图区间
       if (klinesRef.current.length > 0) {
-        const lastClose = klinesRef.current[klinesRef.current.length - 1]?.close;
-        const prec = priceDecimalsFor(lastClose);
+        const latestClose = klinesRef.current[klinesRef.current.length - 1]?.close;
+        const latestPrec = priceDecimalsFor(latestClose);
         mainSeriesRef.current.applyOptions({
-          priceFormat: { type: 'price', precision: prec, minMove: Number((10 ** -prec).toFixed(prec)) },
+          priceFormat: { type: 'price', precision: latestPrec, minMove: Number((10 ** -latestPrec).toFixed(latestPrec)) },
         });
         const prevRange = chart.timeScale().getVisibleLogicalRange();
         if (chartType === 'line') {
@@ -884,29 +913,14 @@ export function PriceChart() {
         if (prevRange) {
           chart.timeScale().setVisibleLogicalRange(prevRange);
         } else if (isInitialFitRef.current) {
-          chart.timeScale().fitContent();
+          fitFullSpan();
           isInitialFitRef.current = false;
         }
       }
     } catch (err) {
       console.error('Failed to create series:', err);
     }
-  }, [chartType, chartReady]);
-
-  // fitContent 在数据根数超过容器宽度时会被 minBarSpacing 钳制（814px 宽、
-  // minBarSpacing=1 只能显示 813 根）：预填两个月的 15m 序列后 fit 的几何
-  // 结果就是"从中间某根开始"，用户看到的仍是约一个月——历史进了序列却
-  // 永远在视口左侧之外。fit 的 barSpacing=width/(count+rightOffset) 会被
-  // minBarSpacing 从下方钳制，所以 fit 前把下限恢复到 library 默认 0.5
-  // （fit 需要的 ~0.72 > 0.5 天然不挡；手动缩小仍受 0.5 保护）。
-  // 不能在 fit 后把下限钉到 fitted 值：fit 可能发生在小窗口（bs=8），
-  // 钉死 7.84 后历史合并的 fit 反而被钳回小视口（线上实测踩过）。
-  const fitFullSpan = useCallback(() => {
-    const ts = mainChartApiRef.current?.timeScale();
-    if (!ts) return;
-    ts.applyOptions({ minBarSpacing: 0.5 });
-    ts.fitContent();
-  }, []);
+  }, [chartType, chartReady, fitFullSpan]);
 
   // 更新主数据 (仅在首度加载或主动重置时调用 fitContent，保护用户缩放与手势操作)
   useEffect(() => {
@@ -1159,8 +1173,13 @@ export function PriceChart() {
       const lastIndex = klinesList.length - 1;
       const lastKline = klinesList[lastIndex];
 
-      // 情况 1: 该 tick 仍在当前蜡烛周期内（包含美股开盘等自然偏移桶）
-      if (lastKline && (bucketTime === lastKline.time || (tradeSec >= lastKline.time && tradeSec < lastKline.time + intervalSec))) {
+      const inCurrentBucket =
+        timeRange === '1mo'
+          ? isSameMonthlyCandle(lastKline.time, tradeSec, marketTimezoneFor(selectedSymbol))
+          : tradeSec >= lastKline.time && tradeSec < lastKline.time + intervalSec;
+
+      // 情况 1: 该 tick 仍在当前蜡烛周期内（包含美股开盘与 28–31 天月度桶）
+      if (lastKline && (bucketTime === lastKline.time || inCurrentBucket)) {
         lastKline.high = Math.max(lastKline.high, price);
         lastKline.low = Math.min(lastKline.low, price);
         lastKline.close = price;

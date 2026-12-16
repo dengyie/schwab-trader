@@ -21,13 +21,21 @@ def _reset_defeatbeta_state():
     at module level; a test that exercises the real fetch (not a wholesale
     monkeypatch) must not leak that state into its neighbours."""
     import app.adapters.defeatbeta_adapter as db
+    from app.adapters.crypto_history_adapter import CryptoHistoryAdapter
 
-    with db._cache_lock:
-        db._frame_cache.clear()
-        db._cooldown.clear()
-        db._last_error = ""
+    def _clear_caches():
+        with db._cache_lock:
+            db._frame_cache.clear()
+            db._cooldown.clear()
+            db._last_error = ""
+        with CryptoHistoryAdapter._lock:
+            CryptoHistoryAdapter._bitfinex_backoff_until = 0.0
+            CryptoHistoryAdapter._coincodex_backoff_until = 0.0
+            CryptoHistoryAdapter._bitstamp_backoff_until = 0.0
+            CryptoHistoryAdapter._bitfinex_pair_cache.clear()
+            CryptoHistoryAdapter._bitfinex_pair_checked_at.clear()
+            CryptoHistoryAdapter._bitstamp_unsupported_at.clear()
+
+    _clear_caches()
     yield
-    with db._cache_lock:
-        db._frame_cache.clear()
-        db._cooldown.clear()
-        db._last_error = ""
+    _clear_caches()

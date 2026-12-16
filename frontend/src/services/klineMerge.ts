@@ -83,3 +83,42 @@ export function keepHistoryAheadOfWindow(series: KlineData[], window: KlineData[
   if (identical) return series;
   return [...older, ...window];
 }
+
+/**
+ * Compute a safe `minBarSpacing` floor for lightweight-charts `fitContent()`
+ * so multi-decade daily histories (~6,000+ bars) fit cleanly inside a single
+ * viewport instead of being clipped to ~1,800 bars by the 0.5px default.
+ */
+export function computeFitMinBarSpacing(
+  containerWidth: number,
+  barCount: number,
+  rightOffset: number = 12,
+): number {
+  const width = containerWidth > 0 ? containerWidth : 800;
+  const count = barCount > 0 ? barCount : 1;
+  return Math.max(0.05, Math.min(0.5, (width * 0.9) / (count + rightOffset)));
+}
+
+/**
+ * Whether a live tick (`tickSec`) belongs to the active monthly candle (`barSec`)
+ * in the symbol's market timezone, handling 28/29/30/31-day calendar months.
+ */
+export function isSameMonthlyCandle(
+  barSec: number,
+  tickSec: number,
+  timeZone: string = 'UTC',
+): boolean {
+  if (tickSec < barSec) return false;
+  try {
+    const fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+    });
+    return fmt.format(new Date(tickSec * 1000)) === fmt.format(new Date(barSec * 1000));
+  } catch {
+    const a = new Date(barSec * 1000);
+    const b = new Date(tickSec * 1000);
+    return a.getUTCFullYear() === b.getUTCFullYear() && a.getUTCMonth() === b.getUTCMonth();
+  }
+}

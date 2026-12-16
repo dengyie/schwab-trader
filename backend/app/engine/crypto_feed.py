@@ -13,7 +13,7 @@ import asyncio
 import logging
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
@@ -22,12 +22,14 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from app.adapters.alpaca_adapter import _parse_alpaca_timestamp
+from app.adapters.crypto_history_adapter import CryptoHistoryAdapter
 from app.adapters.yahoo_adapter import YahooFinanceAdapter
 from app.core.markets import freshness_updates, resolve_symbol
 from app.core.timeframes import (
     HIST_PAGE_BARS,
     HIST_PAGE_SPAN_SECONDS,
     HIST_SEGMENT_BARS,
+    HIST_SEGMENT_TTL_SECONDS,
     TIMEFRAME_SPAN_DAYS,
     TIMEFRAME_TTLS,
 )
@@ -62,6 +64,9 @@ class CryptoFeedService:
         "4h": 3600,
         "1d": 86400,
     }
+    CRYPTO_BAR_CACHE_VERSION = 3
+    ARCHIVE_TIMEFRAME = "1d_archive"
+    MAX_BFX_WINDOW_CACHE = 48
 
     def __init__(
         self,
@@ -96,8 +101,15 @@ class CryptoFeedService:
         self._bar_cache = BarCache(
             cache_dir,
             max_entries=self.MAX_BAR_ENTRIES,
-            ttl_for=lambda tf: TIMEFRAME_TTLS.get(tf, self.BAR_CACHE_SECONDS),
+            ttl_for=lambda tf: (
+                HIST_SEGMENT_TTL_SECONDS
+                if tf == self.ARCHIVE_TIMEFRAME
+                else TIMEFRAME_TTLS.get(tf, self.BAR_CACHE_SECONDS)
+            ),
+            format_version=self.CRYPTO_BAR_CACHE_VERSION,
         )
+        self._bfx_windows: "OrderedDict[Tuple[str, str], List[Tuple[int, int, List[Bar]]]]" = OrderedDict()
+        self._bfx_windows_lock = threading.Lock()
         self._refresh_pool: Optional[ThreadPoolExecutor] = None
         self._refresh_pool_lock = threading.Lock()
         self._client: Optional[httpx.Client] = None
@@ -595,6 +607,9 @@ class CryptoFeedService:
         step = self.COINBASE_GRANULARITIES.get(tf)
         if step is None or not self._enabled or self._is_coinbase_unsupported(symbol):
             return []
+        with self._lock:
+            if time.time() < self._backoff_until:
+                return []
 
         cb_id = self._coinbase_product(symbol)
         client = self._get_client()
@@ -698,12 +713,102 @@ class CryptoFeedService:
                 )
             return self._refresh_pool
 
+    def _fetch_bitfinex_intraday_slice(
+        self, symbol: str, timeframe: str, before: int, limit_needed: int
+    ) -> List[Bar]:
+        """Slice historical 1h/4h bars < ``before`` from cached 5,000-bar Bitfinex chunks."""
+        if not self._enabled or limit_needed <= 0 or timeframe not in ("1h", "4h"):
+            return []
+        key = (symbol.upper(), timeframe.lower())
+        with self._bfx_windows_lock:
+            chunks = self._bfx_windows.get(key, [])
+            for chunk_floor, chunk_end, chunk_bars in chunks:
+                if chunk_floor <= before <= chunk_end:
+                    sliced = [b for b in chunk_bars if b.time < before]
+                    if len(sliced) >= limit_needed or chunk_floor == 0:
+                        self._bfx_windows.move_to_end(key)
+                        return sliced[-limit_needed:]
+
+        # Cold miss for this time horizon: pull up to 5,000 bars (~2.3y on 4h / ~208d on 1h).
+        fetched = CryptoHistoryAdapter.fetch_bitfinex_candles(
+            symbol,
+            timeframe,
+            end_ms=(int(before) - 1) * 1000,
+            limit=CryptoHistoryAdapter.MAX_BITFINEX_LIMIT,
+        )
+        if not fetched:
+            return []
+        filtered = [b for b in fetched if b.time < before]
+        chunk_floor = (
+            int(filtered[0].time)
+            if filtered and len(fetched) >= CryptoHistoryAdapter.MAX_BITFINEX_LIMIT
+            else 0
+        )
+        with self._bfx_windows_lock:
+            chunks = self._bfx_windows.setdefault(key, [])
+            chunks.append((chunk_floor, int(before), filtered))
+            # Keep bounded window list per pair/timeframe; newest fetched tail stays last.
+            if len(chunks) > 12:
+                del chunks[:-12]
+            self._bfx_windows.move_to_end(key)
+            while len(self._bfx_windows) > self.MAX_BFX_WINDOW_CACHE:
+                self._bfx_windows.popitem(last=False)
+        return filtered[-limit_needed:]
+
+    def _fetch_coarse_bars(self, symbol: str, timeframe: str) -> Optional[List[Bar]]:
+        """Build 10–16+ year crypto daily series and derive 1wk/1mo from it."""
+        tf = timeframe.lower()
+        daily_entry = self._bar_cache.get(symbol, "1d")
+        if tf != "1d" and daily_entry and daily_entry.bars and self._bar_cache.is_fresh(daily_entry, "1d"):
+            agg = CryptoHistoryAdapter.aggregate_utc_bars(daily_entry.bars, tf)
+            if agg:
+                self._bar_cache.put(symbol, tf, agg)
+                return agg
+
+        archive_entry = self._bar_cache.get(symbol, self.ARCHIVE_TIMEFRAME)
+        daily_bars: List[Bar] = []
+        if archive_entry and archive_entry.bars and self._bar_cache.is_fresh(archive_entry, self.ARCHIVE_TIMEFRAME):
+            # Archive holds inception..recent (~7d TTL): only refresh live spot tail.
+            cb_tail = self._fetch_coinbase_candles(symbol, "1d", target_bars=30)
+            yahoo_tail: List[Bar] = []
+            if not cb_tail:
+                yahoo_tail = YahooFinanceAdapter.fetch_bars(
+                    YahooFinanceAdapter._yahoo_symbol(symbol),
+                    timeframe="1d",
+                    tz=ZoneInfo("UTC"),
+                    period1=max(0, int(time.time()) - 45 * 86400),
+                    period2=int(time.time()),
+                )
+            daily_bars = CryptoHistoryAdapter.merge_daily_bars(archive_entry.bars, yahoo_tail, cb_tail)
+        else:
+            cb_bars = self._fetch_coinbase_candles(symbol, "1d", target_bars=600)
+            daily_bars = CryptoHistoryAdapter.fetch_full_daily_history(symbol, coinbase_bars=cb_bars)
+            if daily_bars:
+                self._bar_cache.put(symbol, self.ARCHIVE_TIMEFRAME, daily_bars)
+
+        if not daily_bars:
+            return None
+
+        self._bar_cache.put(symbol, "1d", daily_bars)
+        if tf == "1d":
+            return daily_bars
+        agg = CryptoHistoryAdapter.aggregate_utc_bars(daily_bars, tf)
+        if agg:
+            self._bar_cache.put(symbol, tf, agg)
+            return agg
+        return None
+
     def _fetch_bars(self, symbol: str, timeframe: str) -> Optional[List[Bar]]:
         try:
             ref = resolve_symbol(symbol)
             if ref is None:
                 return None
             tf = timeframe.lower()
+            if tf in ("1d", "1wk", "1mo"):
+                bars = self._fetch_coarse_bars(ref.symbol, tf)
+                if bars:
+                    return bars
+                return None
             bars = self._fetch_coinbase_candles(ref.symbol, tf, target_bars=600)
             if not bars:
                 tz = ZoneInfo(ref.market.timezone)
@@ -786,17 +891,36 @@ class CryptoFeedService:
                 return entry.bars, entry.fetched_at, len(entry.bars) >= page_size
             return [], 0.0, False
         try:
-            bars = self._fetch_coinbase_candles(
-                ref.symbol,
-                tf,
-                start_ts=0,
-                end_ts=before,
-                target_bars=page_size,
-            )
+            bars: List[Bar] = []
+            now_sec = int(time.time())
+            # Beyond the fresh ~100d 4h window, Bitfinex serves 5,000 native 4h
+            # candles (~2.3y) per call instead of 67 Coinbase 1h requests,
+            # keeping deep 10y+ 4h paging fast and free of Coinbase 429 bursts.
+            if tf == "4h" and before < now_sec - 105 * 86400:
+                bars = self._fetch_bitfinex_intraday_slice(ref.symbol, tf, before, page_size)
+            if not bars:
+                cb_bars = self._fetch_coinbase_candles(
+                    ref.symbol,
+                    tf,
+                    start_ts=0,
+                    end_ts=before,
+                    target_bars=page_size,
+                )
+                bars = cb_bars
+                if tf in ("1h", "4h") and len(cb_bars) < page_size:
+                    bfx_cursor = cb_bars[0].time if cb_bars else before
+                    older_bfx = self._fetch_bitfinex_intraday_slice(
+                        ref.symbol, tf, bfx_cursor, page_size - len(cb_bars)
+                    )
+                    if older_bfx:
+                        by_t = {b.time: b for b in older_bfx}
+                        for b in cb_bars:
+                            by_t[b.time] = b
+                        bars = [by_t[t] for t in sorted(by_t)]
             if not bars:
                 tz = ZoneInfo(ref.market.timezone)
                 span_days = TIMEFRAME_SPAN_DAYS.get(tf)
-                oldest_allowed = int(time.time()) - span_days * 86400 if span_days else 0
+                oldest_allowed = now_sec - span_days * 86400 if span_days else 0
                 period1 = max(0, before - HIST_PAGE_SPAN_SECONDS)
                 if oldest_allowed and period1 < oldest_allowed:
                     period1 = oldest_allowed

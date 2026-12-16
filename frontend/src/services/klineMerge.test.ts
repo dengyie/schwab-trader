@@ -8,7 +8,12 @@
  */
 import { describe, it, expect } from 'vitest';
 
-import { prependOlderSegment, keepHistoryAheadOfWindow } from './klineMerge';
+import {
+  prependOlderSegment,
+  keepHistoryAheadOfWindow,
+  computeFitMinBarSpacing,
+  isSameMonthlyCandle,
+} from './klineMerge';
 import type { KlineData } from '../components/Chart/PriceChart';
 
 function bar(time: number, close = 100): KlineData {
@@ -100,5 +105,29 @@ describe('keepHistoryAheadOfWindow', () => {
     // not be wiped by the transient empty response.
     const pagedHistory = [bar(1000), bar(1100)];
     expect(keepHistoryAheadOfWindow(pagedHistory, [])).toEqual(pagedHistory);
+  });
+});
+
+describe('computeFitMinBarSpacing', () => {
+  it('relaxes minBarSpacing below 0.5px so 16-year daily series fits in one viewport', () => {
+    // ~6,000 daily bars (2010..2026) inside a 900px viewport needs ~0.13px/bar.
+    const spacing = computeFitMinBarSpacing(900, 6000);
+    expect(spacing).toBeLessThan(0.2);
+    expect(spacing).toBeGreaterThanOrEqual(0.05);
+  });
+
+  it('caps at the default 0.5px for short charts and respects the 0.05px floor', () => {
+    expect(computeFitMinBarSpacing(1000, 500)).toBe(0.5);
+    expect(computeFitMinBarSpacing(320, 20000)).toBe(0.05);
+  });
+});
+
+describe('isSameMonthlyCandle', () => {
+  it('keeps 31-day UTC months intact on day 31 and rolls over on day 1 of next month', () => {
+    const dec1 = Date.UTC(2026, 11, 1) / 1000;
+    const dec31 = Date.UTC(2026, 11, 31, 23, 59, 0) / 1000;
+    const jan1 = Date.UTC(2027, 0, 1, 0, 5, 0) / 1000;
+    expect(isSameMonthlyCandle(dec1, dec31, 'UTC')).toBe(true);
+    expect(isSameMonthlyCandle(dec1, jan1, 'UTC')).toBe(false);
   });
 });

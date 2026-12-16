@@ -80,6 +80,7 @@ schwab-trader/
 │   │   ├── adapters/
 │   │   │   ├── alpaca_adapter.py         # Alpaca IEX WS/REST 协议解析与纳秒时间戳快路径
 │   │   │   ├── yahoo_adapter.py          # Yahoo v8 chart REST 适配、4h 聚合与 429 计数
+│   │   │   ├── crypto_history_adapter.py # CRYPTO 多源全史日线拼接（CoinCodex/Bitstamp/Bitfinex/Yahoo/Coinbase）与 UTC 周月聚合
 │   │   │   ├── defeatbeta_adapter.py     # DuckDB 直扫 HuggingFace Parquet 美股深史日线兜底
 │   │   │   ├── schwab_adapter.py         # Schwab Level-1 / pricehistory 解析器（尚未接 live broker）
 │   │   │   └── model_exporter.py         # Pandas/Polars 记录导出、SMA20/RSI14/Returns 与 LLM 上下文
@@ -93,9 +94,9 @@ schwab-trader/
 │   │   │   ├── multi_market_feed.py      # MultiMarketFeed：US / Intl / CRYPTO 三路行情与健康聚合
 │   │   │   ├── alpaca_market_feed.py     # US IEX 流、深史 walker、日线兜底与盘后点差门控
 │   │   │   ├── yahoo_feed.py             # HK/JP/CN 按需并发池轮询与 BarCache
-│   │   │   ├── crypto_feed.py            # CRYPTO Coinbase L2/Trades/Stats/原生 Candles + Yahoo 兜底
+│   │   │   ├── crypto_feed.py            # CRYPTO Coinbase L2/Trades/Stats + 多源 10–16+ 年全史日/周/月及 Bitfinex 4h/1h 分段桥接
 │   │   │   ├── trigger_service.py        # TriggerService：服务端持久化条件/止盈止损触发器（triggers.json）
-│   │   │   ├── bar_cache.py              # RAM LRU + 磁盘 v2 缓存 + disk-only 深史段 + 单飞冷却
+│   │   │   ├── bar_cache.py              # RAM LRU + 磁盘 v2/v3 缓存 + disk-only 深史段 + 单飞冷却
 │   │   │   ├── market_indices.py         # GLOBAL_INDICES 12 大指数 + CoinGecko + Fear&Greed + Leaders
 │   │   │   └── state_store.py            # 原子临时文件写入 + 损坏隔离目录解析
 │   │   └── api/
@@ -321,6 +322,10 @@ ssh aws-oregon "sudo -n /opt/schwab-trader/backend/.venv/bin/python -" < scripts
     - 构建清单与编译指纹（`frontend/vite.config.ts` + `src/vite-env.d.ts`）：新增 `enforce: 'post'` 构建插件 `emitVersionManifestPlugin`，仅在主包生成 `dist/version.json`（含 `buildId`/`commit`/`builtAt`，跳过 Worker 二次构建），并将 `__APP_BUILD_ID__` / `__APP_COMMIT__` 编译注入前端 bundle（开发/单测态 `'dev'`/`'test-build'` 静默关闭）；
     - 服务端防缓存路由（`backend/app/main.py`）：新增 `@app.get("/version.json")` 并与 HTML 一同强制下发 `Cache-Control: no-cache, no-store, must-revalidate`、`Pragma: no-cache`、`Expires: 0`，禁止缺失 `/version.json` 回退成 HTML 200；
     - 三路感知 + 底部悬浮提示条（`src/utils/versionCheck.ts`、`src/store/marketStore.ts`、`src/components/VersionUpdateBanner/`、`src/App.tsx`）：通过“首屏 3s + 切回标签页/窗口聚焦 + WS 断线重连（`app:ws-reconnected`）+ 5 分钟可见周期 + Vite 原生 `vite:preloadError` 兜底”及时发现新版；底部毛玻璃提示条常驻提示「立即刷新 / 稍后」（同版本忽略不打扰、更新迭代自动唤醒），已覆盖桌面与移动端并附 `versionCheck.test.ts` / `VersionUpdateBanner.test.tsx` / `prod_audit.py` 线上 `/version.json` 巡检。
+11. **[已落地] 加密货币 10–16+ 年全史走势图与深史分页（2026-12-17）**
+    - 五层多源全史日K 拼接 (`backend/app/adapters/crypto_history_adapter.py` + `crypto_feed.py`)：破解此前加密货币 `1d` 被 Coinbase `600` 根 (~1.6 年) 截断、`1wk` 被 Yahoo `10y` 截断、`1mo` 漏失早期历史且 `SUI-USD` 缺失的问题；按精度由低到高依次融合 **CoinCodex（如 `BTC` `2010-07-17` 起 16.4 年、`LTC/XRP/DOGE` 2013 起 13+ 年、`ETH` `2015-08-03` 起 11.4 年）→ Bitstamp（`BTC` `2011-08-18` 起 15.3 年真实交易所 OHLCV）→ Bitfinex v2（5,000 根/次 `1D`/`4H`/`1H` 与 `11010` 退避守卫）→ Yahoo `period1=0`（含 `SUI20947-USD` 映射）→ Coinbase 现网实时尾盘**，并将 `1wk`/`1mo` 统一由完整 UTC 日线确定性聚合；
+    - 增量档案缓存与分版隔离 (`bar_cache.py` + `crypto_feed.py`)：`CryptoFeedService` 启用 `CRYPTO_BAR_CACHE_VERSION = 3` 自动淘汰磁盘旧版 `v2` 截断缓存（不影响美/港/日/A 股既有深史缓存），并以 7 天 TTL `1d_archive` + 30 天轻量增量尾盘刷新避免高频重复拉取第三方全史；对 `4h`/`1h` 深史分段接入 Bitfinex `5,000` 根窗口级内存切片缓存，跨越 Coinbase 发行日直抵 `2013-01`/`2013-03`；
+    - 前端全景缩放、SWR 全史防裁与实时月K 修边 (`PriceChart.tsx` + `services/klineMerge.ts` + `prod_audit.py`)：新增 `computeFitMinBarSpacing()` 允许 `fitFullSpan()` 动态下探至 `0.05px/bar` 让 6,000+ 根 `16.4` 年日K 一屏尽览；对 `1d`/`1wk`/`1mo` 将 SWR 缓存上限放宽至 `12,000` 根防切页丢失早期年份；CRYPTO `4h` 自动预取预算升至 `80` 页；`SEGMENT_URL_CACHE_KEY_VERSION` 升至 `3` 绕过旧边缘空段；`isSameMonthlyCandle()` 精确处理 28–31 天各市场时区月K 跳动；后端 `464 passed, 1 skipped`、前端 `tsc` 0 错 + Vitest `22 files / 187 passed`、`prod_audit.py` 新增 `BTC-USD 1d/1wk/1mo` 与 `ETH-USD 1d` 10–14+ 年校验。
 
 ### 远期扩展规划（非阻塞）
 

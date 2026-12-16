@@ -145,6 +145,14 @@ st_trd, _, trd_body = get(BASE + "/market/trades?symbol=BTC-USD", token=TOK)
 check("BTC-USD trades 200 list", st_trd == 200 and isinstance(json.loads(trd_body), list), "status=%s" % st_trd)
 st_cb, btc15m = bars("BTC-USD", "15m")
 check("BTC-USD 15m Coinbase/Yahoo bars", st_cb == 200 and len(btc15m) >= 50, "%d bars" % len(btc15m))
+st_btc1d, btc1d = bars("BTC-USD", "1d")
+check("BTC-USD 1d >=14y history (>=5000 bars)", st_btc1d == 200 and len(btc1d) >= 5000 and btc1d[0]["time"] <= 1356998400, "%d bars" % len(btc1d))
+st_btc1wk, btc1wk = bars("BTC-USD", "1wk")
+check("BTC-USD 1wk >=14y history (>=720 bars)", st_btc1wk == 200 and len(btc1wk) >= 720, "%d bars" % len(btc1wk))
+st_btc1mo, btc1mo = bars("BTC-USD", "1mo")
+check("BTC-USD 1mo >=14y history (>=165 bars)", st_btc1mo == 200 and len(btc1mo) >= 165, "%d bars" % len(btc1mo))
+st_eth1d, eth1d = bars("ETH-USD", "1d")
+check("ETH-USD 1d >=10y history (>=3650 bars)", st_eth1d == 200 and len(eth1d) >= 3650 and eth1d[0]["time"] <= 1483228800, "%d bars" % len(eth1d))
 
 # ---- 5. segment contract ----
 cursor = int(time.time()) - 86400*7

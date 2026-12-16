@@ -279,3 +279,147 @@ def test_crypto_feed_native_coinbase_candles_and_yahoo_fallback(monkeypatch):
     assert yahoo_called == [("TON-USD", "1h")]
     assert feed._is_coinbase_unsupported("TON-USD") is True
 
+
+def test_crypto_history_adapter_merge_aggregate_and_bitfinex_backoff():
+    from app.adapters.crypto_history_adapter import CryptoHistoryAdapter
+    from app.models.trading import Bar
+
+    # Layer ordering: CoinCodex < Bitstamp < Bitfinex < Yahoo < Coinbase
+    d_early = int(__import__("datetime").datetime(2010, 7, 17, 12, 0, tzinfo=__import__("datetime").timezone.utc).timestamp())
+    d_bs = int(__import__("datetime").datetime(2011, 8, 18, 0, 0, tzinfo=__import__("datetime").timezone.utc).timestamp())
+    d_mon = int(__import__("datetime").datetime(2026, 12, 14, 0, 0, tzinfo=__import__("datetime").timezone.utc).timestamp())
+    d_tue = int(__import__("datetime").datetime(2026, 12, 15, 0, 0, tzinfo=__import__("datetime").timezone.utc).timestamp())
+
+    merged = CryptoHistoryAdapter.merge_daily_bars(
+        [Bar(time=d_early, open=0.05, high=0.05, low=0.05, close=0.05, volume=10.0),
+         Bar(time=d_bs, open=9.0, high=9.0, low=9.0, close=9.0, volume=1.0)],
+        [Bar(time=d_bs, open=10.9, high=11.5, low=10.8, close=10.9, volume=100.0)],
+        [Bar(time=d_mon, open=90000.0, high=91000.0, low=89500.0, close=90500.0, volume=500.0)],
+        [Bar(time=d_mon, open=90100.0, high=91200.0, low=89900.0, close=90800.0, volume=800.0),
+         Bar(time=d_tue, open=90800.0, high=92000.0, low=90700.0, close=91500.0, volume=900.0)],
+    )
+    assert [b.time for b in merged] == [
+        (d_early // 86400) * 86400,
+        d_bs,
+        d_mon,
+        d_tue,
+    ]
+    # Higher-priority exchange layers must win over CoinCodex / older feeds on overlap.
+    assert merged[1].close == 10.9
+    assert merged[2].close == 90800.0 and merged[2].volume == 800.0
+
+    weekly = CryptoHistoryAdapter.aggregate_utc_bars(merged, "1wk")
+    assert len(weekly) == 3
+    assert weekly[-1].time == d_mon  # Monday 00:00 UTC anchor
+    assert weekly[-1].open == 90100.0 and weekly[-1].close == 91500.0
+    assert weekly[-1].high == 92000.0 and weekly[-1].low == 89900.0
+
+    monthly = CryptoHistoryAdapter.aggregate_utc_bars(merged, "1mo")
+    dec_1 = int(__import__("datetime").datetime(2026, 12, 1, 0, 0, tzinfo=__import__("datetime").timezone.utc).timestamp())
+    assert monthly[-1].time == dec_1 and monthly[-1].close == 91500.0
+
+    # Bitfinex HTTP 200 ["error", 11010, ...] arms backoff instead of thrashing.
+    rl_client = _FakeClient({
+        "/candles/trade:1D:tBTCUSD/hist": _FakeResp(200, ["error", 11010, "ratelimit: error"]),
+    })
+    assert CryptoHistoryAdapter.fetch_bitfinex_candles("BTC-USD", "1d", client=rl_client) == []
+    assert CryptoHistoryAdapter._is_bitfinex_cooling() is True
+
+
+def test_crypto_feed_coarse_archive_reuse_and_v3_disk_migration(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    import json
+    from app.adapters.crypto_history_adapter import CryptoHistoryAdapter
+    from app.models.trading import Bar
+
+    # Pre-seed an old v2 truncated 1d cache file (600 bars) on disk; format_version=3 must ignore it.
+    bars_dir = tmp_path / "bars"
+    bars_dir.mkdir(parents=True, exist_ok=True)
+    old_file = bars_dir / "BTC-USD_1d.json"
+    old_file.write_text(json.dumps({
+        "v": 2,
+        "symbol": "BTC-USD",
+        "timeframe": "1d",
+        "fetched_at": 1700000000.0,
+        "bars": [[1700000000, 35000.0, 36000.0, 34000.0, 35500.0, 100.0]],
+    }), encoding="utf-8")
+
+    day_2010 = int(datetime(2010, 7, 17, 0, 0, tzinfo=timezone.utc).timestamp())
+    day_2026a = int(datetime(2026, 12, 14, 0, 0, tzinfo=timezone.utc).timestamp())
+    day_2026b = int(datetime(2026, 12, 15, 0, 0, tzinfo=timezone.utc).timestamp())
+
+    archive_calls = []
+    monkeypatch.setattr(
+        CryptoHistoryAdapter,
+        "fetch_full_daily_history",
+        classmethod(lambda cls, sym, coinbase_bars=None: (
+            archive_calls.append(sym) or [
+                Bar(time=day_2010, open=0.05, high=0.06, low=0.05, close=0.05, volume=100.0),
+                Bar(time=day_2026a, open=90000.0, high=91000.0, low=89500.0, close=90500.0, volume=1000.0),
+            ]
+        )),
+    )
+
+    feed = CryptoFeedService(symbols=["BTC-USD"], enabled=True, cache_dir=str(tmp_path))
+    feed._get_client = lambda: _FakeClient({
+        "/products/BTC-USD/candles": _FakeResp(200, [
+            [day_2026b, 90400.0, 92000.0, 90500.0, 91200.0, 420.0],
+        ]),
+    })  # type: ignore[method-assign]
+
+    daily = feed.get_bars("BTC-USD", timeframe="1d")
+    assert len(archive_calls) == 1
+    assert daily[0].time == day_2010
+    assert (bars_dir / "BTC-USD_1d.oldformat").exists()
+
+    # Subsequent 1wk / 1mo fetches derive from fresh 1d archive with zero duplicate archive calls.
+    weekly = feed.get_bars("BTC-USD", timeframe="1wk")
+    monthly = feed.get_bars("BTC-USD", timeframe="1mo")
+    assert len(archive_calls) == 1
+    assert weekly[0].time <= day_2010
+    assert monthly[0].time == int(datetime(2010, 7, 1, 0, 0, tzinfo=timezone.utc).timestamp())
+
+    # Simulate 1d TTL expiry while 1d_archive remains fresh: only incremental tail updates, no full archive crawl.
+    feed._bar_cache.fetched_at["BTC-USD"]["1d"] = 1.0
+    refreshed = feed._fetch_coarse_bars("BTC-USD", "1d")
+    assert len(archive_calls) == 1
+    assert refreshed is not None and refreshed[-1].time == day_2026b and refreshed[-1].close == 91200.0
+
+
+def test_crypto_feed_4h_bitfinex_chunk_segment_bridge(monkeypatch):
+    import time
+    from app.adapters.crypto_history_adapter import CryptoHistoryAdapter
+    from app.models.trading import Bar
+
+    feed = CryptoFeedService(symbols=["BTC-USD"], enabled=True)
+    feed._get_client = lambda: _FakeClient({})  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        "app.adapters.yahoo_adapter.YahooFinanceAdapter.fetch_bars",
+        lambda *_args, **_kwargs: [],
+    )
+
+    now = int(time.time())
+    old_cursor = now - 400 * 86400
+    base_t = old_cursor - 700 * 14400
+    chunk = [
+        Bar(time=base_t + i * 14400, open=50000.0, high=50100.0, low=49900.0, close=50050.0, volume=10.0)
+        for i in range(700)
+    ]
+
+    bfx_calls = []
+    monkeypatch.setattr(
+        CryptoHistoryAdapter,
+        "fetch_bitfinex_candles",
+        classmethod(lambda cls, sym, tf, start_ms=None, end_ms=None, limit=5000, client=None: (
+            bfx_calls.append((sym, tf, limit)) or chunk
+        )),
+    )
+
+    page1, _, has_more1 = feed.get_historical_segment("BTC-USD", "4h", old_cursor)
+    assert len(page1) == 300 and has_more1 is True and page1[-1].time < old_cursor
+
+    # Next page strictly inside the same Bitfinex 5000-bar window must slice RAM without extra HTTP.
+    page2, _, has_more2 = feed.get_historical_segment("BTC-USD", "4h", page1[0].time)
+    assert len(page2) == 300 and has_more2 is True and page2[-1].time < page1[0].time
+    assert len(bfx_calls) == 1
+
