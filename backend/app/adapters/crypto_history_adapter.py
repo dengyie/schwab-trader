@@ -190,7 +190,9 @@ class CryptoHistoryAdapter:
         cli = client or cls.get_client()
         params: Dict[str, object] = {
             "limit": max(1, min(limit, cls.MAX_BITFINEX_LIMIT)),
-            "sort": 1,
+            # Bitfinex sort=1 returns from inception when start is omitted, which would skip bars
+            # right below end_ms once history exceeds limit; use descending (-1) unless walking forward.
+            "sort": 1 if (start_ms is not None and end_ms is None) else -1,
         }
         if start_ms is not None:
             params["start"] = int(start_ms)

@@ -103,7 +103,7 @@ function tfForHistory(range: TimeRange): string {
 // （max-age=86400）双重缓存，缓存键是完整 URL。缓存语义出过事故时（假边界
 // 时代把空 200 钉了 7 天，2026-11-14）把这里 +1 即可整体作废所有旧条目——
 // 边缘 purge 清不了浏览器本地缓存，换键是唯一零手动操作的逃生门。
-const SEGMENT_URL_CACHE_KEY_VERSION = 3;
+const SEGMENT_URL_CACHE_KEY_VERSION = 4;
 
 // SWR 标的缓存单条上限（根数）：窗口快照远小于补载后的完整序列，全量驻留
 // 50 个标的 ≈ 数百 MB。只存窗口尾，恢复时的合并规则见 fetchKlines；

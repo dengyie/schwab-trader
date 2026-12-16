@@ -64,7 +64,7 @@ class CryptoFeedService:
         "4h": 3600,
         "1d": 86400,
     }
-    CRYPTO_BAR_CACHE_VERSION = 3
+    CRYPTO_BAR_CACHE_VERSION = 4
     ARCHIVE_TIMEFRAME = "1d_archive"
     MAX_BFX_WINDOW_CACHE = 48
 

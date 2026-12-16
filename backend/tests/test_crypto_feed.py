@@ -318,6 +318,22 @@ def test_crypto_history_adapter_merge_aggregate_and_bitfinex_backoff():
     dec_1 = int(__import__("datetime").datetime(2026, 12, 1, 0, 0, tzinfo=__import__("datetime").timezone.utc).timestamp())
     assert monthly[-1].time == dec_1 and monthly[-1].close == 91500.0
 
+    # Bitfinex end_ms queries must send sort=-1 so 5000 bars immediately precede end_ms without gaps.
+    captured_params = []
+
+    class _RecordingClient:
+        def get(self, url, params=None):
+            captured_params.append(dict(params or {}))
+            return _FakeResp(200, [[1451606000000, 430.0, 431.0, 432.0, 429.0, 10.0]])
+
+        def close(self):
+            pass
+
+    CryptoHistoryAdapter.fetch_bitfinex_candles(
+        "BTC-USD", "4h", end_ms=1451606400000, client=_RecordingClient()
+    )
+    assert captured_params and captured_params[0]["sort"] == -1
+
     # Bitfinex HTTP 200 ["error", 11010, ...] arms backoff instead of thrashing.
     rl_client = _FakeClient({
         "/candles/trade:1D:tBTCUSD/hist": _FakeResp(200, ["error", 11010, "ratelimit: error"]),
