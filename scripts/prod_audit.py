@@ -204,6 +204,11 @@ st5,_,_ = get("%s/api/portfolio" % PUB, retries=2)
 check("CF public auth 401", st5==401, "got %s" % st5)
 st6,_,b6 = get("%s/api/health" % PUB, retries=2)
 check("CF public health ok", st6==200 and json.loads(b6)["status"]=="ok")
+st_idx,hd_idx,_ = get("%s/" % PUB, retries=2)
+check("CF root no-cache", st_idx==200 and "no-cache" in (hd_idx.get("Cache-Control","") or "").lower(), hd_idx.get("Cache-Control",""))
+st_ver,hd_ver,b_ver = get("%s/version.json" % PUB, retries=2)
+ver_obj = json.loads(b_ver) if st_ver==200 else {}
+check("CF version.json valid + no-cache", st_ver==200 and bool(ver_obj.get("buildId")) and "no-cache" in (hd_ver.get("Cache-Control","") or "").lower(), "%s %s" % (st_ver, hd_ver.get("Cache-Control","")))
 
 # ---- 8. WS upgrade + auth ----
 import asyncio, websockets

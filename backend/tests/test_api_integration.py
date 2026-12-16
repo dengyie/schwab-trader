@@ -934,13 +934,29 @@ def test_session_cookie_login_use_and_revoke():
 
 
 def test_spa_cache_headers_and_missing_asset_404(tmp_path, monkeypatch):
-    """Browser routes serving SPA index.html must never be staled across deploys,
+    """Browser routes serving SPA index.html and version.json must never be staled across deploys,
     and missing hashed assets under /assets/ must return 404 instead of HTML."""
     index_file = tmp_path / "index.html"
     index_file.write_text("<!doctype html><html><body>ok</body></html>", encoding="utf-8")
     monkeypatch.setattr(main, "static_dir", str(tmp_path))
 
     with TestClient(app) as client:
+        # Missing version.json returns JSON 404 (never HTML fallback)
+        missing_ver = client.get("/version.json")
+        assert missing_ver.status_code == 404
+        assert missing_ver.headers.get("content-type", "").startswith("application/json")
+
+        # Present version.json returns JSON with strict no-cache headers
+        (tmp_path / "version.json").write_text(
+            '{"buildId":"abc1234-1","commit":"abc1234","builtAt":"2026-12-16T00:00:00Z"}',
+            encoding="utf-8",
+        )
+        ver_resp = client.get("/version.json")
+        assert ver_resp.status_code == 200
+        assert ver_resp.json()["buildId"] == "abc1234-1"
+        assert "no-cache" in ver_resp.headers.get("cache-control", "").lower()
+        assert "no-store" in ver_resp.headers.get("cache-control", "").lower()
+
         spa_resp = client.get("/overview")
         assert spa_resp.status_code == 200
         assert "no-cache" in spa_resp.headers.get("cache-control", "").lower()

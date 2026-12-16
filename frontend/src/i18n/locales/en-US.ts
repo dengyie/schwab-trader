@@ -1422,4 +1422,11 @@ export const enUS: Locale = {
     aiProposalIdLabel: 'Proposal ID',
     aiReasonLabel: 'AI Thesis / Reason',
   },
+  versionUpdate: {
+    title: 'New Version Available',
+    message: 'A new build ({version}) is live. Refresh to apply the latest updates.',
+    preloadMessage: 'Application modules were updated. Refresh to load the latest view.',
+    refreshNow: 'Refresh',
+    later: 'Later',
+  },
 };

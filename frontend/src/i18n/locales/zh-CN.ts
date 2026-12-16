@@ -1412,6 +1412,13 @@ export const zhCN = {
     aiProposalIdLabel: 'HITL 提案 ID',
     aiReasonLabel: 'AI 决策原因',
   },
+  versionUpdate: {
+    title: '发现新版本',
+    message: '新版本 ({version}) 已部署上线，刷新页面即可使用最新功能与界面。',
+    preloadMessage: '页面模块已更新，请刷新页面以加载最新资源。',
+    refreshNow: '立即刷新',
+    later: '稍后',
+  },
 };
 
 export type Locale = typeof zhCN;

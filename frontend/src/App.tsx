@@ -3,6 +3,7 @@ import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { useIsMobile } from './hooks/useMediaQuery';
 import { AdaptiveLayout } from './components/Layout';
 import { ToastContainer } from './components/Toast';
+import { VersionUpdateBanner } from './components/VersionUpdateBanner';
 import { useAuthStore } from './store/authStore';
 import { useMarketsStore } from './store/marketsStore';
 
@@ -103,7 +104,12 @@ export function App() {
 
   // Auth page is rendered standalone without the adaptive layout
   if (location.pathname === '/auth') {
-    return <AuthPageWrapper />;
+    return (
+      <>
+        <AuthPageWrapper />
+        <VersionUpdateBanner />
+      </>
+    );
   }
 
   // Redirect to auth if not authenticated
@@ -112,19 +118,22 @@ export function App() {
   }
 
   return (
-    <Routes>
-      <Route element={<AdaptiveLayout />}>
-        <Route path="/overview" element={<PrivateRoute><AssetDetailPage /></PrivateRoute>} />
-        <Route path="/trade" element={<PrivateRoute><TradePage /></PrivateRoute>} />
-        <Route path="/markets" element={<PrivateRoute><MarketsPage /></PrivateRoute>} />
-        <Route path="/wallet" element={<PrivateRoute><WalletPage /></PrivateRoute>} />
-        <Route path="/assets" element={<Navigate to="/overview" replace />} />
-        <Route path="/orders" element={<PrivateRoute><OrdersPage /></PrivateRoute>} />
-        <Route path="/ai" element={<PrivateRoute><ResponsiveAiControlPage /></PrivateRoute>} />
-        <Route path="/settings" element={<PrivateRoute><SettingsPage /></PrivateRoute>} />
-        <Route path="/" element={<Navigate to="/overview" replace />} />
-        <Route path="*" element={<Navigate to="/overview" replace />} />
-      </Route>
-    </Routes>
+    <>
+      <Routes>
+        <Route element={<AdaptiveLayout />}>
+          <Route path="/overview" element={<PrivateRoute><AssetDetailPage /></PrivateRoute>} />
+          <Route path="/trade" element={<PrivateRoute><TradePage /></PrivateRoute>} />
+          <Route path="/markets" element={<PrivateRoute><MarketsPage /></PrivateRoute>} />
+          <Route path="/wallet" element={<PrivateRoute><WalletPage /></PrivateRoute>} />
+          <Route path="/assets" element={<Navigate to="/overview" replace />} />
+          <Route path="/orders" element={<PrivateRoute><OrdersPage /></PrivateRoute>} />
+          <Route path="/ai" element={<PrivateRoute><ResponsiveAiControlPage /></PrivateRoute>} />
+          <Route path="/settings" element={<PrivateRoute><SettingsPage /></PrivateRoute>} />
+          <Route path="/" element={<Navigate to="/overview" replace />} />
+          <Route path="*" element={<Navigate to="/overview" replace />} />
+        </Route>
+      </Routes>
+      <VersionUpdateBanner />
+    </>
   );
 }

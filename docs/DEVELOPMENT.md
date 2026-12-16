@@ -109,7 +109,7 @@ schwab-trader/
         ├── worker/                       # marketDataWorker.ts + orderbook.ts（盘口/VWAP/健康度后台算力）
         ├── services/                     # apiClient.ts、marketDataService.ts、klineMerge.ts
         ├── store/                        # authStore、marketsStore、marketStore、tradingStore、walletStore、watchlistStore、automationStore、notificationStore
-        ├── utils/                        # theme.ts、money.ts、orderValidation.ts、sessionStats.ts、timeFormat.ts、errorHandler.ts
+        ├── utils/                        # theme.ts、versionCheck.ts、money.ts、orderValidation.ts、sessionStats.ts、timeFormat.ts、errorHandler.ts
         ├── components/
         │   ├── awesome-ui/               # LiquidGlass、SpotlightGlareCard、AnimatedCounter、StatusIndicator、AgentStepTimeline、ToolCallBadge 等 13 原语
         │   ├── ui/                       # Token-native 设计原语（SurfaceCard、StatTile、StatusPill、PageHeader、SegmentedTabs、SearchInput、ModalDrawer + ui.test.tsx）
@@ -118,6 +118,7 @@ schwab-trader/
         │   ├── Layout/                   # AdaptiveLayout（768px 断点完全分叉 DesktopLayout / MobileLayout）
         │   ├── OrderEntry/               # Desktop 下单台（与 MobileOrderEntry 共享 utils/orderValidation.ts）
         │   ├── Overview/                 # OverviewHeroCard、GlobalIndicesSection、HoldingsBreakdownSection
+        │   ├── VersionUpdateBanner/      # 底部发版感知通知条（version.json + WS 重连 + vite:preloadError）
         │   └── GlobalCommandPalette.tsx  # Cmd/Ctrl+K 快速跳转、标的直达、主题/语言切换
         └── pages/                        # AssetDetailPage(/overview)、TradePage、MarketsPage、WalletPage、OrdersPage、AiControlPage(/ai)、SettingsPage、AuthPage + pages/mobile/*
 ```
@@ -316,6 +317,10 @@ ssh aws-oregon "sudo -n /opt/schwab-trader/backend/.venv/bin/python -" < scripts
    - 视觉体系与导航打磨：将 `tokens.css` 字体对齐 `Inter` / `JetBrains Mono`、升级圆角层级（`--radius-lg: 14px`、`--radius-xl: 18px`、`--radius-2xl: 24px`）与 Obsidian Slate Dark / Porcelain Atelier Light 高对比层次感；`.app-container` 与 `MobileLayout` 增加极微顶部光晕，全局 `.card` 与 Overview Hero 升级高光渐变，`TopNav` 胶囊导航增加路由图标与发光激活态，`DesktopLayout` / `MobileHeader` 统一 34px 控件高度与渐变品牌徽章，同时完成 `Watchlist` / `OrderBook` / `TradePage` 细节净化；
    - 页面级全面组件化 & 缓存修复：完成总览、市场、双端订单、钱包、设置与双端 `/ai` 控制台改造；后端 `main.py` 新增 `_spa_cache_headers` 与 `spa_404_fallback` 修复，保证 `index.html` 发送 `no-cache, no-store, must-revalidate`、`assets/*` 发送 `max-age=31536000, immutable` 且缺失 `/assets/*` 返回 JSON 404；
    - 验证结果：新增 `frontend/src/components/ui/ui.test.tsx`（7 项）与 `test_spa_cache_headers_and_missing_asset_404`，前端 `tsc` 0 错、Vitest **`20 files / 179 passed`**、Vite 构建通过；后端 `pytest` **`461 passed, 1 skipped`**。
+10. **[已落地] SPA 新版本零入侵探测与底部更新提示条（2026-12-16）**
+    - 构建清单与编译指纹（`frontend/vite.config.ts` + `src/vite-env.d.ts`）：新增 `enforce: 'post'` 构建插件 `emitVersionManifestPlugin`，仅在主包生成 `dist/version.json`（含 `buildId`/`commit`/`builtAt`，跳过 Worker 二次构建），并将 `__APP_BUILD_ID__` / `__APP_COMMIT__` 编译注入前端 bundle（开发/单测态 `'dev'`/`'test-build'` 静默关闭）；
+    - 服务端防缓存路由（`backend/app/main.py`）：新增 `@app.get("/version.json")` 并与 HTML 一同强制下发 `Cache-Control: no-cache, no-store, must-revalidate`、`Pragma: no-cache`、`Expires: 0`，禁止缺失 `/version.json` 回退成 HTML 200；
+    - 三路感知 + 底部悬浮提示条（`src/utils/versionCheck.ts`、`src/store/marketStore.ts`、`src/components/VersionUpdateBanner/`、`src/App.tsx`）：通过“首屏 3s + 切回标签页/窗口聚焦 + WS 断线重连（`app:ws-reconnected`）+ 5 分钟可见周期 + Vite 原生 `vite:preloadError` 兜底”及时发现新版；底部毛玻璃提示条常驻提示「立即刷新 / 稍后」（同版本忽略不打扰、更新迭代自动唤醒），已覆盖桌面与移动端并附 `versionCheck.test.ts` / `VersionUpdateBanner.test.tsx` / `prod_audit.py` 线上 `/version.json` 巡检。
 
 ### 远期扩展规划（非阻塞）
 

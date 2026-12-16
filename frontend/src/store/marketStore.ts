@@ -22,6 +22,7 @@ import { useWalletStore } from './walletStore';
 import { useTradingStore } from './tradingStore';
 import { marketCodeOfSymbol, useMarketsStore } from './marketsStore';
 import { getToken, clearToken, createPolledGetter, apiJson } from '../services/apiClient';
+import { WS_RECONNECTED_EVENT } from '../utils/versionCheck';
 
 // ===== Store State =====
 interface MarketState {
@@ -94,6 +95,7 @@ let consecutiveLevelCounts: Record<DataConfidenceLevel, number> = {
 // 上次状态变化时间，用于防止抖动
 let lastLevelChangeTime = 0;
 const MIN_LEVEL_CHANGE_INTERVAL_MS = 3000; // 状态切换最小间隔 3 秒
+let hasWsConnectedOnce = false;
 
 const initialConnectionStatus: ConnectionStatus = {
   state: 'disconnected',
@@ -372,6 +374,13 @@ export const useMarketStore = create<MarketState>()(
               case 'CONNECTION_STATUS': {
                 const data = payload as ConnectionStatusPayload;
                 const currentState = get();
+                const wasDisconnected = currentState.connectionStatus.state !== 'connected';
+                if (data.state === 'connected') {
+                  if (hasWsConnectedOnce && wasDisconnected && typeof window !== 'undefined') {
+                    window.dispatchEvent(new CustomEvent(WS_RECONNECTED_EVENT));
+                  }
+                  hasWsConnectedOnce = true;
+                }
                 const newConfidence = calculateConfidence(
                   data,
                   currentState.orderBook,

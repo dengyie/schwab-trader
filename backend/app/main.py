@@ -573,9 +573,10 @@ async def _spa_cache_headers(request: Request, call_next):
         return response
     if path.startswith("/assets/") and response.status_code == 200:
         response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
-    elif "text/html" in response.headers.get("content-type", "").lower():
+    elif path == "/version.json" or "text/html" in response.headers.get("content-type", "").lower():
         response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
         response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
     return response
 
 # Mount REST API
@@ -893,6 +894,23 @@ async def health_probe():
     }
 
 
+@app.get("/version.json")
+async def version_manifest():
+    """Serve the built SPA version manifest with strict no-cache headers."""
+    version_path = os.path.join(static_dir, "version.json")
+    if os.path.isfile(version_path):
+        return FileResponse(
+            version_path,
+            media_type="application/json",
+            headers={
+                "Cache-Control": "no-cache, no-store, must-revalidate",
+                "Pragma": "no-cache",
+                "Expires": "0",
+            },
+        )
+    return JSONResponse(status_code=404, content={"detail": "Not Found"})
+
+
 @app.exception_handler(404)
 async def spa_404_fallback(request: Request, exc):
     index_path = os.path.join(static_dir, "index.html")
@@ -901,12 +919,14 @@ async def spa_404_fallback(request: Request, exc):
         os.path.isfile(index_path)
         and not path.startswith("/api/")
         and not path.startswith("/assets/")
+        and path != "/version.json"
     ):
         return FileResponse(
             index_path,
             headers={
                 "Cache-Control": "no-cache, no-store, must-revalidate",
                 "Pragma": "no-cache",
+                "Expires": "0",
             },
         )
     return JSONResponse(status_code=404, content={"detail": "Not Found"})
