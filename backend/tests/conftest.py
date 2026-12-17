@@ -35,6 +35,7 @@ def _reset_defeatbeta_state():
             CryptoHistoryAdapter._bitfinex_pair_cache.clear()
             CryptoHistoryAdapter._bitfinex_pair_checked_at.clear()
             CryptoHistoryAdapter._bitstamp_unsupported_at.clear()
+            CryptoHistoryAdapter._archive_errors.update({"count": 0.0, "consecutive": 0.0, "last_ts": 0.0})
 
     _clear_caches()
     yield

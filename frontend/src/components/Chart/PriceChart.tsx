@@ -103,13 +103,13 @@ function tfForHistory(range: TimeRange): string {
 // （max-age=86400）双重缓存，缓存键是完整 URL。缓存语义出过事故时（假边界
 // 时代把空 200 钉了 7 天，2026-11-14）把这里 +1 即可整体作废所有旧条目——
 // 边缘 purge 清不了浏览器本地缓存，换键是唯一零手动操作的逃生门。
-const SEGMENT_URL_CACHE_KEY_VERSION = 4;
+const SEGMENT_URL_CACHE_KEY_VERSION = 5;
 
-// SWR 标的缓存单条上限（根数）：窗口快照远小于补载后的完整序列，全量驻留
-// 50 个标的 ≈ 数百 MB。只存窗口尾，恢复时的合并规则见 fetchKlines；
-// 日/周/月等无分页全量序列单独保留更宽上限，防止切换标的时裁掉 10–16 年早期日K。
+// SWR 标的缓存单条上限（根数）：5m/15m 全史预取高达 166k 根，全量驻留 ≈ 数百 MB，
+// 只存窗口尾；无分页全史（1d/1wk/1mo）及 CRYPTO 4h（80 页 ≈ 24k 根）保留更宽上限，
+// 防止切换标的/周期时裁掉早期年份并重跑整轮预取。
 const MAX_CACHED_BARS = 4000;
-const MAX_COARSE_CACHED_BARS = 12000;
+const MAX_COARSE_CACHED_BARS = 25000;
 
 function calculateMA(data: KlineData[], period: number) {
   const result = [];
@@ -241,7 +241,8 @@ export function PriceChart() {
   const currentSeqKeyRef = useRef('');  const hasMoreRef = useRef(true);
   const loadOlderRef = useRef<(() => void) | null>(null);
   const segmentsCacheRef = useRef<Map<string, { data: KlineData[]; hasMore: boolean }>>(new Map());
-  const MAX_SEGMENT_ENTRIES = 60; // 段缓存上限（不可变数据，仅防内存失控）
+  // 高于单周期最大 prefill 页预算（5m/15m=120 页、CRYPTO 4h=80 页），避免首轮预取即淘汰早期段。
+  const MAX_SEGMENT_ENTRIES = 180; // 段缓存上限（不可变数据，仅防内存失控）
   const HISTORY_CAPABLE: Record<string, boolean> = {
     '1m': false,  // Yahoo 1m 物理上限即 7 天，初始拉取已是全量
     '5m': true, '15m': true, '1h': true, '4h': true,
@@ -330,7 +331,8 @@ export function PriceChart() {
       // 的历史由两层兜底：同序列恢复时 keepHistoryAheadOfWindow 从 klinesRef
       // 取回完整历史；跨标的/刷新后由 segmentsCacheRef 的段缓存重建；
       // 无分页的 1d/1wk/1mo 直接保留 up to 12000 根完整序列。
-      const cacheCap = HISTORY_CAPABLE[tf] ? MAX_CACHED_BARS : MAX_COARSE_CACHED_BARS;
+      const isCrypto4h = tf === '4h' && marketCodeOfSymbol(symbol, useMarketsStore.getState().markets) === 'CRYPTO';
+      const cacheCap = !HISTORY_CAPABLE[tf] || isCrypto4h ? MAX_COARSE_CACHED_BARS : MAX_CACHED_BARS;
       const dataForCache = finalData.length > cacheCap
         ? finalData.slice(-cacheCap)
         : finalData;
@@ -871,8 +873,9 @@ export function PriceChart() {
 
     // 创建新 series
     try {
-      const lastClose = klines[klines.length - 1]?.close;
-      const prec = priceDecimalsFor(lastClose);
+      const latestList = klinesRef.current;
+      const latestClose = latestList[latestList.length - 1]?.close;
+      const latestPrec = priceDecimalsFor(latestClose);
       if (chartType === 'line') {
         mainSeriesRef.current = chart.addSeries(LineSeries, {
           color: CHART_COLORS.accent,
@@ -894,21 +897,16 @@ export function PriceChart() {
         });
       }
       mainSeriesRef.current.applyOptions({
-        priceFormat: { type: 'price', precision: prec, minMove: Number((10 ** -prec).toFixed(prec)) },
+        priceFormat: { type: 'price', precision: latestPrec, minMove: Number((10 ** -latestPrec).toFixed(latestPrec)) },
       });
 
       // 立即填充已有数据，并平滑保留用户的缩放视图区间
-      if (klinesRef.current.length > 0) {
-        const latestClose = klinesRef.current[klinesRef.current.length - 1]?.close;
-        const latestPrec = priceDecimalsFor(latestClose);
-        mainSeriesRef.current.applyOptions({
-          priceFormat: { type: 'price', precision: latestPrec, minMove: Number((10 ** -latestPrec).toFixed(latestPrec)) },
-        });
+      if (latestList.length > 0) {
         const prevRange = chart.timeScale().getVisibleLogicalRange();
         if (chartType === 'line') {
-          mainSeriesRef.current.setData(klinesRef.current.map(k => ({ time: k.time, value: k.close })));
+          mainSeriesRef.current.setData(latestList.map(k => ({ time: k.time, value: k.close })));
         } else {
-          mainSeriesRef.current.setData(klinesRef.current);
+          mainSeriesRef.current.setData(latestList);
         }
         if (prevRange) {
           chart.timeScale().setVisibleLogicalRange(prevRange);
@@ -1154,6 +1152,16 @@ export function PriceChart() {
     const intervalSec = TIMEFRAME_SECONDS[timeRange] || 900;
     let lastLivePriceTs = 0;
 
+    // 共用当前蜡烛桶判定：兼容标准定长周期、美股偏移桶及 28–31 天日历月K。
+    const isWithinCurrentCandle = (sec: number, lastBarTime: number): boolean => {
+      const bucketTime = Math.floor(sec / intervalSec) * intervalSec;
+      if (bucketTime === lastBarTime) return true;
+      if (timeRange === '1mo') {
+        return isSameMonthlyCandle(lastBarTime, sec, marketTimezoneFor(selectedSymbol));
+      }
+      return sec >= lastBarTime && sec < lastBarTime + intervalSec;
+    };
+
     // 辅助函数：根据实时 tick (price, timestamp, volume) 增量更新当前 K 线
     // volumeMode: 'add' 用于逐笔成交累加，'set' 用于后端权威 bar 覆盖
     const applyRealtimeTick = (
@@ -1165,7 +1173,6 @@ export function PriceChart() {
       if (!mainSeriesRef.current || !price || isNaN(price) || price <= 0) return;
 
       const tradeSec = Math.floor(timeMs / 1000);
-      const bucketTime = (Math.floor(tradeSec / intervalSec) * intervalSec) as UTCTimestamp;
       const klinesList = klinesRef.current;
 
       if (klinesList.length === 0) return;
@@ -1173,13 +1180,8 @@ export function PriceChart() {
       const lastIndex = klinesList.length - 1;
       const lastKline = klinesList[lastIndex];
 
-      const inCurrentBucket =
-        timeRange === '1mo'
-          ? isSameMonthlyCandle(lastKline.time, tradeSec, marketTimezoneFor(selectedSymbol))
-          : tradeSec >= lastKline.time && tradeSec < lastKline.time + intervalSec;
-
       // 情况 1: 该 tick 仍在当前蜡烛周期内（包含美股开盘与 28–31 天月度桶）
-      if (lastKline && (bucketTime === lastKline.time || inCurrentBucket)) {
+      if (lastKline && isWithinCurrentCandle(tradeSec, lastKline.time)) {
         lastKline.high = Math.max(lastKline.high, price);
         lastKline.low = Math.min(lastKline.low, price);
         lastKline.close = price;
@@ -1278,7 +1280,7 @@ export function PriceChart() {
       const l = barObj.low && barObj.low > 0 ? barObj.low : barObj.close;
       const v = barObj.volume || 0;
 
-      if (lastKline && (Math.floor(barSec / intervalSec) * intervalSec === lastKline.time || (barSec >= lastKline.time && barSec < lastKline.time + intervalSec))) {
+      if (lastKline && isWithinCurrentCandle(barSec, lastKline.time)) {
         lastKline.high = Math.max(lastKline.high, h);
         lastKline.low = Math.min(lastKline.low, l);
         lastKline.close = barObj.close;

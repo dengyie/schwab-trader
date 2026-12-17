@@ -568,6 +568,56 @@ def test_hist_segment_rejects_daily_timeframes():
         assert "served whole" in resp.json()["detail"]
 
 
+def test_market_bars_crypto_1d_full_history_vs_equity_route(monkeypatch):
+    """End-to-end HTTP route test pinning full CRYPTO 1d inception bars vs equity route."""
+    from datetime import datetime, timezone
+    from fastapi import FastAPI
+    from app.adapters.crypto_history_adapter import CryptoHistoryAdapter
+    from app.api.routes import create_api_router
+    from app.engine.crypto_feed import CryptoFeedService
+    from app.engine.multi_market_feed import MultiMarketFeed
+    from app.models.trading import Bar
+
+    t_2010 = int(datetime(2010, 7, 17, 0, 0, tzinfo=timezone.utc).timestamp())
+    t_2026 = int(datetime(2026, 12, 16, 0, 0, tzinfo=timezone.utc).timestamp())
+    equity_bars = [Bar(time=t_2026 - 100 * 86400, open=60.0, high=61.0, low=59.0, close=60.5, volume=100.0)]
+
+    class _UsStub:
+        symbols = ["KO"]
+        latest_quotes = {}
+        last_trade_prices = {}
+        historical_bars = {}
+
+        def get_bars_with_meta(self, symbol, timeframe="15m"):
+            return equity_bars, 1700000000.0
+
+    crypto_feed = CryptoFeedService(symbols=["BTC-USD"], enabled=True)
+    monkeypatch.setattr(crypto_feed, "_fetch_coinbase_candles", lambda *_a, **_kw: [])
+    monkeypatch.setattr(
+        CryptoHistoryAdapter,
+        "fetch_full_daily_history",
+        classmethod(lambda cls, sym, coinbase_bars=None: [
+            Bar(time=t_2010, open=0.05, high=0.06, low=0.05, close=0.05, volume=10.0),
+            Bar(time=t_2026, open=90000.0, high=91000.0, low=89500.0, close=90500.0, volume=500.0),
+        ]),
+    )
+
+    mm = MultiMarketFeed(_UsStub(), _UsStub(), crypto_feed=crypto_feed)
+    app = FastAPI()
+    app.include_router(create_api_router(ledger, mm))
+    client = TestClient(app)
+
+    r_btc = client.get("/api/market/bars?symbol=BTC-USD&timeframe=1d", headers=AUTH)
+    assert r_btc.status_code == 200
+    assert r_btc.json()[0]["time"] == t_2010 and len(r_btc.json()) == 2
+
+    r_ko = client.get("/api/market/bars?symbol=KO&timeframe=1d", headers=AUTH)
+    assert r_ko.status_code == 200 and r_ko.json()[0]["time"] == equity_bars[0].time
+
+    r_bad = client.get("/api/market/bars?symbol=BTC-USD&timeframe=1d&before=1800000000", headers=AUTH)
+    assert r_bad.status_code == 400
+
+
 def test_market_tickers_conditional_request(monkeypatch):
     """The tickers ETag hashes the rendered body: identical rows revalidate to
     304, and a moved price earns a new validator - never a lying 304."""

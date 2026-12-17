@@ -64,7 +64,7 @@ class CryptoFeedService:
         "4h": 3600,
         "1d": 86400,
     }
-    CRYPTO_BAR_CACHE_VERSION = 4
+    CRYPTO_BAR_CACHE_VERSION = 5
     ARCHIVE_TIMEFRAME = "1d_archive"
     MAX_BFX_WINDOW_CACHE = 48
 
@@ -772,13 +772,7 @@ class CryptoFeedService:
             cb_tail = self._fetch_coinbase_candles(symbol, "1d", target_bars=30)
             yahoo_tail: List[Bar] = []
             if not cb_tail:
-                yahoo_tail = YahooFinanceAdapter.fetch_bars(
-                    YahooFinanceAdapter._yahoo_symbol(symbol),
-                    timeframe="1d",
-                    tz=ZoneInfo("UTC"),
-                    period1=max(0, int(time.time()) - 45 * 86400),
-                    period2=int(time.time()),
-                )
+                yahoo_tail = CryptoHistoryAdapter.fetch_yahoo_daily(symbol, lookback_days=45)
             daily_bars = CryptoHistoryAdapter.merge_daily_bars(archive_entry.bars, yahoo_tail, cb_tail)
         else:
             cb_bars = self._fetch_coinbase_candles(symbol, "1d", target_bars=600)
@@ -826,7 +820,7 @@ class CryptoFeedService:
 
     def _fetch_cold_bars(self, symbol: str, timeframe: str) -> Optional[List[Bar]]:
         if not self._bar_cache.begin_refresh(symbol, timeframe):
-            self._bar_cache.wait_for_refresh(symbol, timeframe)
+            self._bar_cache.wait_for_refresh(symbol, timeframe, timeout=8.5)
             entry = self._bar_cache.get(symbol, timeframe)
             return entry.bars if entry else None
         return self._fetch_bars(symbol, timeframe)
@@ -893,12 +887,33 @@ class CryptoFeedService:
         try:
             bars: List[Bar] = []
             now_sec = int(time.time())
+
+            def _merge_sorted(older: List[Bar], newer: List[Bar]) -> List[Bar]:
+                if not older:
+                    return list(newer)
+                if not newer:
+                    return list(older)
+                by_t = {b.time: b for b in older}
+                for b in newer:
+                    by_t[b.time] = b
+                return [by_t[t] for t in sorted(by_t)]
+
             # Beyond the fresh ~100d 4h window, Bitfinex serves 5,000 native 4h
             # candles (~2.3y) per call instead of 67 Coinbase 1h requests,
             # keeping deep 10y+ 4h paging fast and free of Coinbase 429 bursts.
             if tf == "4h" and before < now_sec - 105 * 86400:
                 bars = self._fetch_bitfinex_intraday_slice(ref.symbol, tf, before, page_size)
-            if not bars:
+                if len(bars) < page_size:
+                    cb_cursor = bars[0].time if bars else before
+                    cb_bars = self._fetch_coinbase_candles(
+                        ref.symbol,
+                        tf,
+                        start_ts=0,
+                        end_ts=cb_cursor,
+                        target_bars=page_size - len(bars),
+                    )
+                    bars = _merge_sorted(cb_bars, bars)
+            else:
                 cb_bars = self._fetch_coinbase_candles(
                     ref.symbol,
                     tf,
@@ -912,11 +927,7 @@ class CryptoFeedService:
                     older_bfx = self._fetch_bitfinex_intraday_slice(
                         ref.symbol, tf, bfx_cursor, page_size - len(cb_bars)
                     )
-                    if older_bfx:
-                        by_t = {b.time: b for b in older_bfx}
-                        for b in cb_bars:
-                            by_t[b.time] = b
-                        bars = [by_t[t] for t in sorted(by_t)]
+                    bars = _merge_sorted(older_bfx, cb_bars)
             if not bars:
                 tz = ZoneInfo(ref.market.timezone)
                 span_days = TIMEFRAME_SPAN_DAYS.get(tf)
@@ -984,6 +995,7 @@ class CryptoFeedService:
             "running": bool(self._running),
             "watching": watching,
             "http_errors": http_errors,
+            "archive": CryptoHistoryAdapter.archive_stats(),
         }
 
     def _pick_watched(self) -> Tuple[List[str], set]:

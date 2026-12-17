@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -66,6 +67,7 @@ class CryptoHistoryAdapter:
     UNSUPPORTED_TTL_SECONDS = 3600.0
     MAX_BITFINEX_LIMIT = 5000
     MAX_BITSTAMP_LIMIT = 1000
+    FULL_HISTORY_DEADLINE_SECONDS = 7.5
 
     _lock = threading.RLock()
     _client: Optional[httpx.Client] = None
@@ -75,6 +77,7 @@ class CryptoHistoryAdapter:
     _bitfinex_pair_cache: Dict[str, Optional[str]] = {}
     _bitfinex_pair_checked_at: Dict[str, float] = {}
     _bitstamp_unsupported_at: Dict[str, float] = {}
+    _archive_errors: Dict[str, float] = {"count": 0.0, "consecutive": 0.0, "last_ts": 0.0}
 
     @classmethod
     def get_client(cls) -> httpx.Client:
@@ -124,9 +127,39 @@ class CryptoHistoryAdapter:
             return time.time() < cls._bitfinex_backoff_until
 
     @classmethod
+    def _record_archive_error(cls) -> None:
+        with cls._lock:
+            cls._archive_errors["count"] += 1
+            cls._archive_errors["consecutive"] += 1
+            cls._archive_errors["last_ts"] = time.time()
+
+    @classmethod
+    def _record_archive_success(cls) -> None:
+        with cls._lock:
+            cls._archive_errors["consecutive"] = 0
+
+    @classmethod
+    def archive_stats(cls) -> Dict[str, object]:
+        now = time.time()
+        with cls._lock:
+            return {
+                "bitfinex_backoff_s": max(0.0, round(cls._bitfinex_backoff_until - now, 1)),
+                "bitstamp_backoff_s": max(0.0, round(cls._bitstamp_backoff_until - now, 1)),
+                "coincodex_backoff_s": max(0.0, round(cls._coincodex_backoff_until - now, 1)),
+                "errors": {
+                    "count": int(cls._archive_errors["count"]),
+                    "consecutive": int(cls._archive_errors["consecutive"]),
+                    "last_ts": float(cls._archive_errors["last_ts"]),
+                },
+            }
+
+    @classmethod
     def _arm_bitfinex_backoff(cls, seconds: float = BACKOFF_SECONDS) -> None:
         with cls._lock:
             cls._bitfinex_backoff_until = max(cls._bitfinex_backoff_until, time.time() + seconds)
+            cls._archive_errors["count"] += 1
+            cls._archive_errors["consecutive"] += 1
+            cls._archive_errors["last_ts"] = time.time()
 
     @classmethod
     def _parse_bitfinex_rows(cls, rows: Sequence[object]) -> List[Bar]:
@@ -203,6 +236,7 @@ class CryptoHistoryAdapter:
             try:
                 resp = cli.get(f"{cls.BITFINEX_BASE}/candles/trade:{tf_code}:{pair}/hist", params=params)
             except Exception as exc:
+                cls._record_archive_error()
                 logger.warning("Bitfinex %s candles failed for %s: %s", timeframe, symbol, exc)
                 return []
 
@@ -225,6 +259,7 @@ class CryptoHistoryAdapter:
             if isinstance(payload, list) and payload:
                 bars = cls._parse_bitfinex_rows(payload)
                 if bars:
+                    cls._record_archive_success()
                     with cls._lock:
                         cls._bitfinex_pair_cache[base] = pair
                         cls._bitfinex_pair_checked_at[base] = time.time()
@@ -245,9 +280,10 @@ class CryptoHistoryAdapter:
         start_ts: int = 1293840000,
         end_ts: Optional[int] = None,
         max_pages: int = 6,
+        deadline: Optional[float] = None,
         client: Optional[httpx.Client] = None,
     ) -> List[Bar]:
-        """Fetch historical daily OHLCV from Bitstamp (BTC goes back to 2011-08-18)."""
+        """Fetch historical daily OHLCV from Bitstamp walking backward from ``end_ts``."""
         base = cls.base_asset(symbol)
         pair = _BITSTAMP_PAIRS.get(base)
         if not pair:
@@ -261,27 +297,31 @@ class CryptoHistoryAdapter:
                 return []
 
         cli = client or cls.get_client()
-        cursor = int(start_ts)
-        stop_at = int(end_ts) if end_ts is not None else int(now)
+        floor_start = int(start_ts)
+        cursor_end = ((int(end_ts) if end_ts is not None else int(now)) // 86400) * 86400
         by_day: Dict[int, Bar] = {}
 
         for _ in range(max(1, max_pages)):
-            if cursor >= stop_at:
+            if cursor_end < floor_start or (deadline is not None and time.monotonic() >= deadline):
                 break
+            slice_start = max(floor_start, cursor_end - (cls.MAX_BITSTAMP_LIMIT - 1) * 86400)
             try:
                 resp = cli.get(
                     f"{cls.BITSTAMP_BASE}/ohlc/{pair}/",
                     params={
                         "step": 86400,
                         "limit": cls.MAX_BITSTAMP_LIMIT,
-                        "start": cursor,
+                        "start": slice_start,
+                        "end": cursor_end,
                     },
                 )
             except Exception as exc:
+                cls._record_archive_error()
                 logger.warning("Bitstamp daily fetch failed for %s: %s", symbol, exc)
                 break
 
             if resp.status_code == 429:
+                cls._record_archive_error()
                 with cls._lock:
                     cls._bitstamp_backoff_until = time.time() + cls.BACKOFF_SECONDS
                 break
@@ -300,7 +340,7 @@ class CryptoHistoryAdapter:
             if not rows:
                 break
 
-            last_day = cursor
+            oldest_day: Optional[int] = None
             for row in rows:
                 try:
                     ts_sec = (int(row["timestamp"]) // 86400) * 86400
@@ -324,27 +364,30 @@ class CryptoHistoryAdapter:
                     close=round(close_p, prec),
                     volume=round(max(vol, 0.0), 6),
                 )
-                if ts_sec > last_day:
-                    last_day = ts_sec
+                if oldest_day is None or ts_sec < oldest_day:
+                    oldest_day = ts_sec
 
-            if len(rows) < cls.MAX_BITSTAMP_LIMIT or last_day >= stop_at:
+            cls._record_archive_success()
+            if len(rows) < cls.MAX_BITSTAMP_LIMIT or oldest_day is None or oldest_day <= floor_start:
                 break
-            next_cursor = last_day + 86400
-            if next_cursor <= cursor:
+            next_end = oldest_day - 86400
+            if next_end >= cursor_end:
                 break
-            cursor = next_cursor
+            cursor_end = next_end
 
         return [by_day[t] for t in sorted(by_day)]
 
     @classmethod
-    def fetch_yahoo_full_daily(
+    def fetch_yahoo_daily(
         cls,
         symbol: str,
         *,
+        lookback_days: Optional[int] = None,
         client: Optional[httpx.Client] = None,
     ) -> List[Bar]:
-        """Fetch whole listed daily history from Yahoo Finance using explicit epoch bounds."""
+        """Fetch UTC-daily crypto history from Yahoo Finance with CoinMarketCap aliases."""
         now_sec = int(time.time())
+        period1 = max(0, now_sec - lookback_days * 86400) if lookback_days else 0
         yahoo_sym = YahooFinanceAdapter._yahoo_symbol(symbol)
         candidates = [yahoo_sym]
         alias = _YAHOO_CRYPTO_ALIASES.get(yahoo_sym)
@@ -357,12 +400,22 @@ class CryptoHistoryAdapter:
                 timeframe="1d",
                 client=client,
                 tz=timezone.utc,
-                period1=0,
+                period1=period1,
                 period2=now_sec,
             )
             if bars:
                 return cls.normalize_daily_bars(bars)
         return []
+
+    @classmethod
+    def fetch_yahoo_full_daily(
+        cls,
+        symbol: str,
+        *,
+        client: Optional[httpx.Client] = None,
+    ) -> List[Bar]:
+        """Fetch whole listed daily history from Yahoo Finance using explicit epoch bounds."""
+        return cls.fetch_yahoo_daily(symbol, lookback_days=None, client=client)
 
     @classmethod
     def fetch_coincodex_daily(
@@ -372,6 +425,7 @@ class CryptoHistoryAdapter:
         end_ts: Optional[int] = None,
         floor_ts: int = CRYPTO_GENESIS_EPOCH,
         max_slices: int = 6,
+        deadline: Optional[float] = None,
         client: Optional[httpx.Client] = None,
     ) -> List[Bar]:
         """Walk backwards from ``end_ts`` in 365-day slices for pre-exchange genesis prices.
@@ -393,7 +447,7 @@ class CryptoHistoryAdapter:
         grouped: Dict[int, List[Tuple[float, float]]] = {}
 
         for _ in range(max(1, max_slices)):
-            if cursor_end <= floor_ts:
+            if cursor_end <= floor_ts or (deadline is not None and time.monotonic() >= deadline):
                 break
             slice_start = max(floor_ts, cursor_end - 365 * 86400)
             start_iso = datetime.fromtimestamp(slice_start, tz=timezone.utc).strftime("%Y-%m-%d")
@@ -404,10 +458,12 @@ class CryptoHistoryAdapter:
             try:
                 resp = cli.get(f"{cls.COINCODEX_BASE}/get_coin_history/{base}/{start_iso}/{end_iso}/600")
             except Exception as exc:
+                cls._record_archive_error()
                 logger.warning("CoinCodex fetch failed for %s (%s..%s): %s", base, start_iso, end_iso, exc)
                 break
 
             if resp.status_code == 429:
+                cls._record_archive_error()
                 with cls._lock:
                     cls._coincodex_backoff_until = time.time() + cls.BACKOFF_SECONDS
                 break
@@ -440,6 +496,7 @@ class CryptoHistoryAdapter:
 
             if valid_count == 0:
                 break
+            cls._record_archive_success()
             cursor_end = slice_start
 
         bars: List[Bar] = []
@@ -500,9 +557,23 @@ class CryptoHistoryAdapter:
         *,
         coinbase_bars: Optional[Sequence[Bar]] = None,
     ) -> List[Bar]:
-        """Stitch the widest available UTC-daily archive from inception to live tail."""
-        yahoo_bars = cls.fetch_yahoo_full_daily(symbol)
-        bfx_bars = cls.fetch_bitfinex_candles(symbol, "1d", limit=cls.MAX_BITFINEX_LIMIT)
+        """Stitch the widest available UTC-daily archive within a bounded wall-clock budget."""
+        deadline = time.monotonic() + cls.FULL_HISTORY_DEADLINE_SECONDS
+        yahoo_bars: List[Bar] = []
+        bfx_bars: List[Bar] = []
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="crypto-hist") as pool:
+            f_yahoo = pool.submit(cls.fetch_yahoo_full_daily, symbol)
+            f_bfx = pool.submit(cls.fetch_bitfinex_candles, symbol, "1d", limit=cls.MAX_BITFINEX_LIMIT)
+            try:
+                yahoo_bars = f_yahoo.result(timeout=6.0)
+            except Exception as exc:
+                cls._record_archive_error()
+                logger.warning("Yahoo full daily timed out/failed for %s: %s", symbol, exc)
+            try:
+                bfx_bars = f_bfx.result(timeout=6.0)
+            except Exception as exc:
+                cls._record_archive_error()
+                logger.warning("Bitfinex full daily timed out/failed for %s: %s", symbol, exc)
 
         earliest_known: Optional[int] = None
         for seq in (yahoo_bars, bfx_bars, coinbase_bars or ()):
@@ -510,12 +581,16 @@ class CryptoHistoryAdapter:
                 ts0 = (int(seq[0].time) // 86400) * 86400
                 earliest_known = ts0 if earliest_known is None else min(earliest_known, ts0)
 
-        bitstamp_bars = cls.fetch_bitstamp_daily(symbol, end_ts=earliest_known)
-        if bitstamp_bars:
-            ts0 = bitstamp_bars[0].time
-            earliest_known = ts0 if earliest_known is None else min(earliest_known, ts0)
+        bitstamp_bars: List[Bar] = []
+        if time.monotonic() < deadline:
+            bitstamp_bars = cls.fetch_bitstamp_daily(symbol, end_ts=earliest_known, deadline=deadline)
+            if bitstamp_bars:
+                ts0 = bitstamp_bars[0].time
+                earliest_known = ts0 if earliest_known is None else min(earliest_known, ts0)
 
-        coincodex_bars = cls.fetch_coincodex_daily(symbol, end_ts=earliest_known)
+        coincodex_bars: List[Bar] = []
+        if time.monotonic() < deadline:
+            coincodex_bars = cls.fetch_coincodex_daily(symbol, end_ts=earliest_known, deadline=deadline)
 
         return cls.merge_daily_bars(
             coincodex_bars,
@@ -554,7 +629,10 @@ class CryptoHistoryAdapter:
                     volume=bar.volume,
                 )
             else:
-                prec = YahooFinanceAdapter._bar_decimals(bar.close)
+                prec = max(
+                    YahooFinanceAdapter._bar_decimals(prev.low),
+                    YahooFinanceAdapter._bar_decimals(bar.close),
+                )
                 buckets[bucket_ts] = Bar(
                     time=bucket_ts,
                     open=prev.open,

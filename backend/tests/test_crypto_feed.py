@@ -439,3 +439,121 @@ def test_crypto_feed_4h_bitfinex_chunk_segment_bridge(monkeypatch):
     assert len(page2) == 300 and has_more2 is True and page2[-1].time < page1[0].time
     assert len(bfx_calls) == 1
 
+
+def test_crypto_history_adapter_coincodex_and_bitstamp_backward_walk():
+    from datetime import datetime, timezone
+    from app.adapters.crypto_history_adapter import CryptoHistoryAdapter
+
+    # 1. CoinCodex collapses multiple sub-daily points on the same UTC day into OHLC
+    #    and terminates cleanly as soon as an older slice returns empty [].
+    d_day = int(datetime(2010, 7, 17, 0, 0, tzinfo=timezone.utc).timestamp())
+    calls = []
+
+    class _CoincodexClient:
+        def get(self, url, params=None):
+            calls.append(url)
+            if "/2009-07-18/" in url or "/2008-" in url or "2010-07-17/2010-07-17" in url:
+                return _FakeResp(200, {"BTC": []})
+            if len(calls) == 1:
+                return _FakeResp(200, {
+                    "BTC": [
+                        [d_day + 3600, 0.05, 120.0],
+                        [d_day + 7200, 0.08, 300.0],
+                        [d_day + 10800, 0.04, 250.0],
+                        [d_day + 14400, 0.07, 180.0],
+                    ]
+                })
+            return _FakeResp(200, {"BTC": []})
+
+        def close(self):
+            pass
+
+    cc_bars = CryptoHistoryAdapter.fetch_coincodex_daily(
+        "BTC-USD", end_ts=d_day + 10 * 86400, floor_ts=d_day - 365 * 86400, client=_CoincodexClient()
+    )
+    assert len(cc_bars) == 1
+    assert cc_bars[0].time == d_day
+    assert (cc_bars[0].open, cc_bars[0].high, cc_bars[0].low, cc_bars[0].close) == (0.05, 0.08, 0.04, 0.07)
+    assert cc_bars[0].volume == 300.0
+    assert len(calls) == 2
+
+    # 2. Bitstamp backward paging fetches 2017 XRP-USD OHLCV instead of getting stuck at 2011.
+    end_xrp = int(datetime(2017, 5, 19, 0, 0, tzinfo=timezone.utc).timestamp())
+    bs_params = []
+
+    class _BitstampClient:
+        def get(self, url, params=None):
+            bs_params.append((url, dict(params or {})))
+            if "xrpusd" in url and (params or {}).get("end") == end_xrp:
+                return _FakeResp(200, {
+                    "data": {
+                        "ohlc": [
+                            {"timestamp": str(end_xrp - 86400), "open": "0.20", "high": "0.25", "low": "0.18", "close": "0.23", "volume": "500"},
+                            {"timestamp": str(end_xrp), "open": "0.23", "high": "0.30", "low": "0.22", "close": "0.28", "volume": "750"},
+                        ]
+                    }
+                })
+            return _FakeResp(200, {"data": {"ohlc": []}})
+
+        def close(self):
+            pass
+
+    bs_bars = CryptoHistoryAdapter.fetch_bitstamp_daily("XRP-USD", end_ts=end_xrp, client=_BitstampClient())
+    assert len(bs_bars) == 2 and bs_bars[0].time == end_xrp - 86400
+    assert bs_params[0][1]["end"] == end_xrp
+    assert bs_params[0][1]["start"] == end_xrp - 999 * 86400
+
+
+def test_crypto_feed_4h_partial_bitfinex_bridges_to_coinbase(monkeypatch):
+    import time
+    from app.adapters.crypto_history_adapter import CryptoHistoryAdapter
+    from app.models.trading import Bar
+
+    feed = CryptoFeedService(symbols=["DOGE-USD"], enabled=True)
+    now = int(time.time())
+    old_cursor = now - 300 * 86400
+    # Simulate Bitfinex listing only having 50 bars right below old_cursor (< 300 page_size).
+    bfx_partial = [
+        Bar(time=old_cursor - (50 - i) * 14400, open=0.20, high=0.21, low=0.19, close=0.205, volume=100.0)
+        for i in range(50)
+    ]
+    monkeypatch.setattr(
+        CryptoHistoryAdapter,
+        "fetch_bitfinex_candles",
+        classmethod(lambda cls, sym, tf, start_ms=None, end_ms=None, limit=5000, client=None: bfx_partial),
+    )
+
+    # Simulate Coinbase supplying the earlier 250 bars immediately preceding bfx_partial[0].time.
+    cb_cursor = bfx_partial[0].time
+    cb_older = [
+        Bar(time=cb_cursor - (250 - i) * 14400, open=0.10, high=0.12, low=0.09, close=0.11, volume=50.0)
+        for i in range(250)
+    ]
+    monkeypatch.setattr(feed, "_fetch_coinbase_candles", lambda *_args, **_kwargs: cb_older)
+    monkeypatch.setattr(
+        "app.adapters.yahoo_adapter.YahooFinanceAdapter.fetch_bars",
+        lambda *_args, **_kwargs: [],
+    )
+
+    bars, _, has_more = feed.get_historical_segment("DOGE-USD", "4h", old_cursor)
+    assert len(bars) == 300
+    assert has_more is True
+    assert bars[0].time == cb_older[0].time and bars[-1].time == bfx_partial[-1].time
+    assert "archive" in feed.health()
+
+
+def test_crypto_history_aggregate_preserves_subdollar_precision():
+    from datetime import datetime, timezone
+    from app.adapters.crypto_history_adapter import CryptoHistoryAdapter
+    from app.models.trading import Bar
+
+    t1 = int(datetime(2011, 2, 7, 0, 0, tzinfo=timezone.utc).timestamp())
+    t2 = int(datetime(2011, 2, 8, 0, 0, tzinfo=timezone.utc).timestamp())
+    daily = [
+        Bar(time=t1, open=0.895123, high=0.95, low=0.812345, close=0.92, volume=10.0),
+        Bar(time=t2, open=0.92, high=1.12, low=0.91, close=1.08, volume=20.0),
+    ]
+    weekly = CryptoHistoryAdapter.aggregate_utc_bars(daily, "1wk")
+    assert len(weekly) == 1
+    assert weekly[0].low == 0.812345
+
